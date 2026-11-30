@@ -1,9 +1,9 @@
 ---
 title: Customer Registration Intent and Incomplete Outcome Design
-version: 1.1.0
+version: 1.2.0
 status: Approved
 owner: Customer
-last_updated: 2026-11-27
+last_updated: 2026-11-30
 authoritative: false
 ---
 
@@ -164,10 +164,17 @@ The [M3B-05 adoption](../../decisions/evidence/DEC-0048/product-02b-registration
 
 PostgreSQL validation must cover stable exact replay, concurrent convergence, cross-scope denial, expiry, rollback, and the distinction between committed presence, reliable absence and unavailable observation. Synthetic references and records carry no Customer or Identity acceptance, continuation, Authentication or Account access authority. Keep this composition unreachable from HTTP and live registration workflows.
 
+### Durable expiry recording
+
+The [accountable durable expiry disposition](../../decisions/evidence/DEC-0048/product-02b-registration-mechanism-qualification.md#accountable-durable-expiry-disposition) authorizes a separate Customer-owned command for isolated REG-01. The read-only observation operation reports committed expiry or that the original deadline is due. Recording uses the same exact protected scope and operation key and a Customer-local transaction. It may set the expiry fact once, at or after the fixed deadline, and concurrent attempts must converge without overwriting it. Preserve the original intent identifier, acceptance timestamp, deadline and binding. The acceptance timestamp is an owner-local fact that becomes durable on commit.
+
+If recording or its outcome is uncertain, withhold resumption. A separate observation of the committed marker confirms expiry. A result other than confirmed expiry cannot resolve uncertain expiry in favor of resumption. Recorded expiry denies the binding independently of subsequent clock readings, including after reconstruction. Test deadline crossing, concurrent attempts, failed recording, ambiguous acknowledgement, reconstruction, and clock regression with disposable PostgreSQL. This amendment takes effect upon authorized integration with the synchronized Registration Contract and bounded implementation. This scope grants no deletion, key reuse, replacement, live workflow or public contract change.
+
 ## 10. Revision history
 
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
+| 1.2.0 | 2026-11-30 | Approved | Recorded the accountable isolated expiry command, read-only observation boundary, and failure-closed reconciliation. |
 | 1.1.0 | 2026-11-27 | Approved | Recorded the M3B-05 isolated intent producer and PostgreSQL validation scope, effective after integration. |
 | 1.0.0 | 2026-10-12 | Approved | Approved the bounded Customer-owned registration-intent and incomplete-outcome design following zero-finding approval-readiness revalidation; preserved distinct terminal and incomplete classifications, independently confirmed owner acceptance, unresolved production prerequisites and separate implementation authority. |
 | 0.1.0 | 2026-10-12 | Draft | Defined bounded, conditional Customer-side recognition of governed registration intent and independent owner outcomes, incomplete assessment and safe reconciliation under the Approved Contract; preserved unresolved Identity producers, strategy gates and separate implementation authority. |

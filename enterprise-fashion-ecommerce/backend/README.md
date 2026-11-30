@@ -306,3 +306,57 @@ additional 160,000 warm-up lookups, those percentiles were
 Timing covers prepared-value lookup only.
 These are local synthetic measurements. They do not establish startup,
 refresh or operational corpus performance.
+
+## Isolated durable Customer registration intent
+
+Registration Contract §6, CRIO v1.2.0 and M3B-05 authorize the closed REG-01
+composition. `DurableRegistrationIntents` and
+`JdbcRegistrationIntentAdapter` are explicitly composed by tests. The scope
+reference is synthetic and supplied by the test. The key belongs to this
+one operation and cannot observe an intent without the matching scope. The
+V19 migration stores the stable intent ID, scoped binding, acceptance time
+and fixed seven-day deadline in `customer.registration_intent`.
+
+The adapter starts a Customer-local READ COMMITTED transaction. PostgreSQL
+arbitrates concurrent accepts using the scope/key unique constraint. The
+acceptance time is sampled before INSERT at PostgreSQL microsecond precision.
+It defines the owner-local acceptance fact and seven-day deadline. The fact
+becomes durable on commit, and the receipt is returned after acknowledgement.
+Independent observation uses a separate transaction. An
+uncertain write is reconciled through a separate read using the same
+binding. Absence describes the committed state visible at that read.
+A later retry must still use the same binding. Unavailable reads do not
+produce an absence result.
+
+The deadline is exclusive. At expiry, observation and replay deny eligibility.
+Read-only observation reports `EXPIRY_REQUIRED` for a due binding without a
+committed expiry marker. The isolated caller explicitly invokes `recordExpiry`.
+It atomically sets the marker in a separate Customer transaction without
+changing the binding. The V19 constraint and trigger enforce the deadline and
+one-way update. Committed expiry survives reconstruction and clock regression.
+The adapter-local clock guard still rejects backwards readings for unmarked
+bindings. It provides no cross-instance clock guarantee and cannot detect a
+deadline that elapsed without a durable marker before reconstruction on a
+regressed clock. Operational clock integrity remains separately governed.
+
+After uncertain expiry recording, the controlled caller must keep resumption
+withheld for the same binding, including across reconstruction of
+`DurableRegistrationIntents`. The capability does not retain the caller's
+unresolved expiry context. Only `EXPIRED` confirms the committed marker. A
+fresh adapter can return `Existing` for an unmarked binding on a regressed
+clock. The caller must keep expiry unresolved and must not use that result
+to resume. The original
+row remains stored. Key reuse and destruction require separate authority.
+This slice has no HTTP entry point, live continuation, Identity effects, or
+registration completion.
+ArchUnit checks the Java composition and ownership boundary. SQL ownership
+was verified in source without changing database grants.
+
+From this directory with Java 21 and disposable PostgreSQL 18 through Docker:
+
+```sh
+./gradlew --offline --no-daemon --dependency-verification=strict \
+  test --tests '*RegistrationIntentTest' --tests '*ModuleArchitectureTest' \
+  integrationTest --tests '*RegistrationIntentIntegrationTest' \
+  --tests '*CustomerAccountRelationshipIntegrationTest'
+```

@@ -349,3 +349,21 @@ signature trust, and run strictly verified Java 21 checks. Keep the Unicode
 data version, application vectors and root-dot guard pinned. Requalify
 comparison effects before an upgrade. This investigation changed no build,
 lock or verification state and supplies no dependency admission.
+
+
+### Accountable durable expiry disposition
+
+On 2026-11-30 the project founder, acting in the appointed internal accountable
+capacity, authorized the bounded Customer-owned durable expiry mechanism for
+isolated REG-01. The attributable statement begins “As project founder and
+appointed internal accountable owner, I authorize the bounded Customer-owned
+durable expiry mechanism for isolated REG-01 registration intent implementation.”
+
+The disposition authorizes a separate owner-local expiry-recording command,
+atomic and irreversible at or after the original seven-day deadline, and
+read-only committed-state observation. Preserve failure-closed reconciliation,
+original binding and acceptance facts, and expiry across reconstruction and
+clock regression. Registration Contract §6 and CRIO v1.2.0 synchronize that
+scope. Public compatibility fingerprint, live continuation, post-expiry key
+reuse, replacement, operational retention and destruction remain governed
+separately.
