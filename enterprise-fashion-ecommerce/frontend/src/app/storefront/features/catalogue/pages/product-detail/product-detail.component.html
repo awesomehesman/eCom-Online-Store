@@ -18,9 +18,9 @@
   @if (item.variants.length) {
     <label for="product-variant">Variant</label>
     <select id="product-variant" #variant (change)="select(variant.value)">
-      <option value="">Choose a variant</option>
+      <option value="" [selected]="selectedVariantId() === null">Choose a variant</option>
       @for (option of item.variants; track option.variantId) {
-        <option [value]="option.variantId">{{ option.attributes.size?.label }}
+        <option [value]="option.variantId" [selected]="selectedVariantId() === option.variantId">{{ option.attributes.size?.label }}
           {{ option.attributes.colour?.label }}{{ item.variantDefiningAttributes.length ? '' : 'Product variant' }}</option>
       }
     </select>

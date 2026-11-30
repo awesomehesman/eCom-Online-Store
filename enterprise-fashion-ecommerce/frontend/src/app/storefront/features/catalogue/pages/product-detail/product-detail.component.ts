@@ -17,24 +17,33 @@ export class ProductDetailComponent {
   private readonly api = inject(CatalogueApiClient);
   private readonly reload = new Subject<void>();
   private readonly heading = viewChild.required<ElementRef<HTMLHeadingElement>>('heading');
-  protected readonly selection = signal<{ id: string; variantId: string } | null>(null);
+  private readonly selection = signal<string | null>(null);
   protected readonly state = toSignal(this.route.paramMap.pipe(
     map(params => params.get('productId') ?? ''),
     distinctUntilChanged(),
     tap(() => this.selection.set(null)),
     switchMap(id => this.reload.pipe(startWith(undefined), switchMap(() => this.api.loadProduct(id).pipe(
       startWith({ kind: 'loading' } as const),
+      tap(observation => {
+        if (observation.kind === 'product'
+            && !observation.product.variants.some(variant => variant.variantId === this.selection())) {
+          this.selection.set(null);
+        }
+      }),
     )))),
   ), { initialValue: { kind: 'loading' } as const });
   protected readonly product = computed(() => {
     const state = this.state();
     return state.kind === 'product' ? state.product : null;
   });
+  protected readonly selectedVariantId = computed(() => {
+    const selected = this.selection();
+    return this.product()?.variants.some(variant => variant.variantId === selected) ? selected : null;
+  });
   protected readonly media = computed(() => {
     const product = this.product();
-    const selected = this.selection();
-    return product?.media.filter(image => image.variantId === undefined
-      || (selected?.id === product.productId && image.variantId === selected.variantId)) ?? [];
+    const selected = this.selectedVariantId();
+    return product?.media.filter(image => image.variantId === undefined || image.variantId === selected) ?? [];
   });
 
   protected retry(): void {
@@ -44,6 +53,6 @@ export class ProductDetailComponent {
 
   protected select(variantId: string): void {
     const product = this.product();
-    this.selection.set(product && variantId ? { id: product.productId, variantId } : null);
+    this.selection.set(product?.variants.some(variant => variant.variantId === variantId) ? variantId : null);
   }
 }

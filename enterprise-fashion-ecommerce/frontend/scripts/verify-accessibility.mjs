@@ -331,7 +331,10 @@ try {
   catalogueFixture = { status: 200, body: { items: [{ productId: 'fixture-product', name: 'Synthetic accessory', description: 'Synthetic Product presentation fixture',
     family: 'Accessories', attributeStandardVersion: '1.0.0', variantDefiningAttributes: [],
     variants: [{ variantId: 'fixture-variant', attributes: {} }],
-    media: [{ mediaId: 'fixture-media', url: 'https://example.invalid/fixture.jpg', alternativeText: 'Synthetic accessory illustration' }] }], pageSize: 20, nextCursor: null } };
+    media: [
+      { mediaId: 'fixture-media', url: 'https://example.invalid/fixture.jpg', alternativeText: 'Synthetic accessory illustration' },
+      { mediaId: 'variant-media', url: 'https://example.invalid/variant.jpg', alternativeText: 'Synthetic variant illustration', variantId: 'fixture-variant' },
+    ] }], pageSize: 20, nextCursor: null } };
   await key('Enter', 'Enter', 13);
   await waitFor(`document.querySelector('section [role=status]')?.textContent.includes('1 products available')`);
   assert.equal(await evaluate(`document.querySelector('section article h3').textContent`), 'Synthetic accessory');
@@ -350,9 +353,22 @@ try {
     .some(status => status.textContent.trim() === 'Product details loaded.')`), true);
   assert.equal(await evaluate(`document.querySelector('label[for="product-variant"]').textContent`), 'Variant');
   await evaluate(`[...document.querySelectorAll('main a')].find(link => link.textContent === 'Back to Catalogue').focus()`);
+  await key('Tab', 'Tab', 9);
+  assert.equal(await evaluate(`document.activeElement.id`), 'product-variant');
+  assert.equal(await evaluate(`document.querySelectorAll('main .media app-product-summary-image').length`), 1);
+  // The headless DevTools session cannot operate the native macOS select popup.
+  await evaluate(`(() => {
+    const select = document.querySelector('#product-variant');
+    select.value = 'fixture-variant';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitFor(`document.querySelector('#product-variant').value === 'fixture-variant'
+    && document.querySelectorAll('main .media app-product-summary-image').length === 2`);
+  assert.equal(await evaluate(`document.activeElement.id`), 'product-variant');
+  await evaluate(`[...document.querySelectorAll('main a')].find(link => link.textContent === 'Back to Catalogue').focus()`);
   await key('Enter', 'Enter', 13);
   await waitFor(`location.pathname === '/' && document.querySelector('section article h3')?.textContent === 'Synthetic accessory'`);
-  console.log('PASS: synthetic Product detail keyboard navigation, route focus, variant label and return');
+  console.log('PASS: synthetic Product detail keyboard navigation, route focus, variant keyboard focus, media update and return');
   }
   {
     catalogueFixture = { status: 200, body: { items: [], pageSize: 20, nextCursor: null } };
