@@ -116,7 +116,7 @@ class CustomerAccountRelationshipIntegrationTest {
     @Test
     void cleanMigrationInstallsCustomerSchema() {
         flyway.validate();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("18");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("19");
         assertThat(adapter().observe(pair())).isEqualTo(Observation.Status.ABSENT);
     }
 
@@ -127,7 +127,7 @@ class CustomerAccountRelationshipIntegrationTest {
                 POSTGRESQL.getJdbcUrl().replace("/" + POSTGRESQL.getDatabaseName(), "/customer_v17_upgrade_test"),
                 POSTGRESQL.getUsername(), POSTGRESQL.getPassword());
         Flyway.configure().dataSource(source).target("17").load().migrate();
-        var upgrade = Flyway.configure().dataSource(source).load();
+        var upgrade = Flyway.configure().dataSource(source).target("18").load();
         assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(1);
         upgrade.validate();
         var adapter = new JdbcCustomerAccountRelationshipAdapter(JdbcClient.create(source));

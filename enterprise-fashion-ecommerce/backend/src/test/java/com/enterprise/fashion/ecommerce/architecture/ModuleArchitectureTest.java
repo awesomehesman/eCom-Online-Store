@@ -56,6 +56,14 @@ class ModuleArchitectureTest {
     }
 
     @Test
+    void durableRegistrationIntentsHaveNoProductionComposition() {
+        noClasses().should().dependOnClassesThat().haveSimpleName("DurableRegistrationIntents")
+                .check(PRODUCTION_CLASSES);
+        noClasses().should().dependOnClassesThat().haveSimpleName("JdbcRegistrationIntentAdapter")
+                .check(PRODUCTION_CLASSES);
+    }
+
+    @Test
     void pricingConsumesOnlyTheExportedProductEvidenceContract() {
         noClasses().that().resideInAPackage(ROOT_PACKAGE + ".pricing..")
                 .should().dependOnClassesThat().resideInAnyPackage(

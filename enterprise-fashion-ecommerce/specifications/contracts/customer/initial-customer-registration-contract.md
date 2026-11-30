@@ -64,6 +64,8 @@ After integration of the [M3B-05 adoption](../../decisions/evidence/DEC-0048/pro
 
 Use an owner-local transaction and reliable observation of committed intent. Treat failed or uncertain observation as incomplete. Persist only the intent, scoped binding and minimal non-secret provenance needed for replay and reconciliation. This scope excludes public issuance, live continuation, password or credential processing, other owner effects and registration completion. The paired HTTP contract retains its existing wire behavior, including the compatibility fingerprint for the public workflow.
 
+For this isolated scope, an intent at or past its original deadline is denied. Read-only observation distinguishes expiry due from a committed expiry fact. A separate Customer-owned command may irreversibly record expiry for the exact scoped binding once the original deadline is reached. It must preserve the original binding and all acceptance facts, and concurrent repeats must converge on the same expiry fact. If recording or commit acknowledgement is uncertain, withhold resume and reconcile against committed expiry for the same binding. A subsequently earlier time does not override recorded expiry. This command grants no cleanup, key reuse, replacement, live continuation or public HTTP authority.
+
 ## 7. Registration Input Semantics at the Workflow Level
 
 The workflow requires only categories of input justified by governed registration semantics:
