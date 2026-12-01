@@ -1,9 +1,9 @@
 ---
 title: DECISIONS
-version: 1.0.119
+version: 1.0.121
 status: Approved
 owner: Architecture
-last_updated: 2026-12-01
+last_updated: 2026-12-02
 authoritative: true
 review_cycle: Quarterly
 ---
@@ -613,15 +613,16 @@ membership, lifecycle and representation-revision authority; Inventory retains S
 identity, quantity, mutation and history authority. Identity, Security and Administration
 retain their respective evidence, control and coordination boundaries. Product association
 evidence grants no Stock mutation authority, continuous freshness, permanent membership
-or atomic Product/Inventory consistency. Logical Stock Location identity, registration and
-lifecycle; initialization actor eligibility and trusted provenance; contextual authorization
-and audit; persistence and uniqueness; concurrency; retry and reconciliation; and cross-domain
-Contracts remain unresolved implementation/operational dependencies. No separate ADR is
-currently required for the bounded representation policy; later material Architecture
-Decisions outside the Approved baseline require applicable ADR governance. DEC-0015,
-DEC-0024 and DEC-0042 remain Proposed. Policy acceptance is not implementation or operational
-authorization: no Stock implementation, operational initialization, production seeding,
-API/schema implementation, operational permissions, Staff mappings or deployment is authorized.
+or atomic Product/Inventory consistency. DEC-0045 v1.1.0 records the founder's actual
+INV-D01–INV-D14 confirmation dated 2026-12-02 authorizing the controlled implementation,
+V22 and internal initialization, observation and reconciliation, subject to independent
+review. The confirmation was obtained after implementation preparation; it does not
+establish retrospective authorization or independent organizational concurrence.
+Operational location registration and lifecycle, live actor eligibility,
+Staff mappings, cross-domain operational contracts, production seeding and activation
+remain gated. No separate ADR is required for this bounded representation policy.
+Material Architecture changes remain subject to ADR governance. DEC-0015, DEC-0024
+and DEC-0042 remain Proposed.
 
 DEC-0042 0.10.0 remains Proposed and non-authoritative. It records the founder’s internal
 PUB-D01–PUB-D27 dispositions dated 2026-11-30 and conditional authorization for an
@@ -826,6 +827,8 @@ The exception MUST be explicit, time-bound, auditable, and reviewed before expir
 
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
+| 1.0.121 | 2026-12-02 | Approved | Synchronized DEC-0045 v1.1.0 with actual founder confirmation dated 2026-12-02 authorizing controlled implementation subject to independent review. |
+| 1.0.120 | 2026-12-01 | Approved | Synchronized Accepted DEC-0045 v1.1.0 with the isolated Stock implementation disposition and retained operational gates. |
 | 1.0.119 | 2026-12-01 | Approved | Synchronized Proposed DEC-0044 v0.3.0 with the controlled Pricing disposition and preserved operational gates. |
 | 1.0.118 | 2026-11-30 | Approved | Synchronized Proposed DEC-0042 v0.10.0 with the founder’s conditional PUB-D01–PUB-D27 dispositions and bounded isolated implementation scope, preserving governing synchronization, applicable concurrence and operational activation gates. |
 | 1.0.117 | 2026-11-27 | Approved | Synchronized Proposed DEC-0048 v0.2.1 with DISP-01 and recorded the integrated controlled persistence and screening baseline. Preserved existing comparison authority and recorded the M3B-05 isolated intent authorization after integration. |

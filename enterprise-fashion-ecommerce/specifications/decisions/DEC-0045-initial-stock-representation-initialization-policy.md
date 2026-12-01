@@ -4,9 +4,9 @@
 - **Title:** Initial Stock Representation and Initialization Policy
 - **Type:** Inventory Business / Technical Decision
 - **Status:** Accepted
-- **Version:** 1.0.0
+- **Version:** 1.1.0
 - **Date:** 2026-11-04
-- **Last Updated:** 2026-11-06
+- **Last Updated:** 2026-12-02
 - **Acceptance Date:** 2026-11-06
 - **Owner:** Inventory
 - **Authoritative:** true
@@ -59,16 +59,41 @@ dependencies have been satisfied. No additional reviewer, signature, meeting or
 independent verification evidence is asserted.
 
 The dated assessment sections and capacity-specific approvals below retain their original
-evidence meaning: none individually supplied overall acceptance. Earlier Proposed lifecycle
-states remain historical in the revision history. The current lifecycle is 1.0.0 Accepted,
-authoritative only within this bounded decision scope and subordinate to governing sources.
+evidence meaning: none individually supplied overall acceptance. Earlier Proposed lifecycle states remain in the revision history. The original acceptance
+was recorded as v1.0.0, authoritative within its bounded policy scope and subordinate to
+governing sources.
 
-Acceptance does not authorize Stock implementation, operational Stock initialization,
+The original acceptance did not authorize Stock implementation, operational Stock initialization,
 production deployment, API or database schema implementation, operational permissions,
 Staff mappings, production seeding or ungoverned Stock mutation. Location governance,
 actor eligibility and trusted provenance, contextual authorization, audit, persistence,
 uniqueness, concurrency, retry/reconciliation, cross-domain Contracts and operational
 readiness remain separate unresolved implementation and operational gates.
+
+## Controlled Implementation — 2026-12-02
+
+On 2026-12-02, the founder explicitly stated: "I confirm INV-D01–INV-D14 as
+recommended." This is actual attributable confirmation adopting the previously
+presented INV-D01–INV-D14 recommendations, conditions, lifecycle rules and deferred
+capabilities. It authorizes the bounded controlled implementation, V22 and
+corresponding governing synchronization, subject to applicable independent review.
+
+This confirmation was obtained after implementation preparation; it does not
+establish retrospective authorization or independent organizational concurrence.
+The original policy acceptance on 2026-11-06 established the bounded representation
+and initialization requirements. The controlled implementation preparation preceded
+this confirmation. No separate individual owner confirmations are claimed.
+
+The original acceptance below remains the historical policy disposition. This
+amendment authorizes the isolated implementation only. Preserve all prior owner
+conditions. One explicit eligible synthetic logical Stock Location is supplied
+through the controlled location boundary. Draft and Published may initialize
+with applicable trusted authority. Archived cannot initialize, and may be observed
+when evidence is eligible. The [internal contract](../contracts/inventory/internal-stock-initialization-and-observation-contract.md)
+governs the binding, transaction, audit, observation and reconciliation scope.
+The independent review requirements remain binding. Stock adjustment, reservations,
+authoritative Available-to-Sell, live assignments, operational activation and
+public availability remain unauthorized.
 
 ## Accepted Decision
 
@@ -90,8 +115,9 @@ Administration assessment AAD-01 through AAD-08 is complete with PASS WITH CONDI
 evidence only. Separately, the accountable Administration owner explicitly approved
 ACCEPT WITH CONDITIONS — AOC-ADM-01 through AOC-ADM-08 on 2026-11-06. overall DEC-0045 acceptance was separately completed on 2026-11-06.
 
-DEC-0045 is Accepted and authoritative within its bounded policy scope, but not approved
-for implementation or operational initialization.
+The original Accepted policy established the representation and initialization requirements.
+The later §Controlled Implementation amendment grants the isolated implementation scope.
+Operational initialization remains gated.
 
 ### 1. Stock Identity and Association
 
@@ -219,6 +245,10 @@ executable merely by accepting representation choices.
 | Initialization bypasses authorization or history | Require existing contextual controls and audit; no operational authority is supplied here. |
 
 ## Explicit Exclusions
+
+The following record the original policy exclusions. The later §Controlled Implementation
+amendment grants only the expressly named isolated implementation, migration and internal
+contract. All operational exclusions continue to apply.
 
 Stock Reservations, reservation duration/timing, Available-to-Sell formulas, back-orders,
 pre-orders, Safety Stock, reorder thresholds, replenishment, warehouse topology, Stock
@@ -772,6 +802,7 @@ Contract is superseded or modified. Future supersession must preserve this decis
 
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
+| 1.1.0 | 2026-12-02 | Accepted | Recorded the founder's actual INV-D01–INV-D14 confirmation dated 2026-12-02 authorizing the controlled implementation, V22 and governing synchronization subject to independent review; preserved original policy acceptance and all owner conditions. |
 | 1.0.0 | 2026-11-06 | Accepted | Recorded the project owner's explicit overall acceptance of the bounded initial Stock representation and initialization policy; preserved all seven accountable dispositions and binding conditions, unresolved dependencies and separate implementation/operational readiness gates. |
 | 0.13.0 | 2026-11-06 | Proposed | Recorded accountable Administration-owner ACCEPT WITH CONDITIONS AOC-ADM-01–AOC-ADM-08 separately from the bounded Administration assessment; preserved prior approvals, pending overall acceptance and implementation/operational restrictions. |
 | 0.12.0 | 2026-11-06 | Proposed | Recorded bounded Administration governance assessment AAD-01–AAD-08; preserved pending accountable Administration-owner disposition, overall acceptance, prior approvals and implementation/operational restrictions. |

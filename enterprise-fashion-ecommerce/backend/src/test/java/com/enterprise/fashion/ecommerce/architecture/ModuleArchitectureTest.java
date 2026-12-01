@@ -76,6 +76,24 @@ class ModuleArchitectureTest {
     }
 
     @Test
+    void controlledStockIsOwnerLocalAndUnavailableToProductionComposition() {
+        String inventory = ROOT_PACKAGE + ".inventory";
+        noClasses().that().resideOutsideOfPackage(inventory + "..")
+                .should().dependOnClassesThat().resideInAnyPackage(inventory + ".adapter..",
+                        inventory + ".application.port.out..", inventory + ".application.usecase..")
+                .check(PRODUCTION_CLASSES);
+        noClasses().that().resideInAnyPackage(inventory + ".config..", ROOT_PACKAGE + ".product.adapter.in.web..")
+                .should().dependOnClassesThat().haveSimpleName("InitializeStock")
+                .check(PRODUCTION_CLASSES);
+        noClasses().that().resideInAPackage(inventory + "..")
+                .should().dependOnClassesThat().resideInAnyPackage(ROOT_PACKAGE + ".product.domain..",
+                        ROOT_PACKAGE + ".product.adapter..", ROOT_PACKAGE + ".product.config..",
+                        ROOT_PACKAGE + ".product.application.persistence..", ROOT_PACKAGE + ".product.application.port..",
+                        ROOT_PACKAGE + ".product.application.usecase..", ROOT_PACKAGE + ".pricing..")
+                .check(PRODUCTION_CLASSES);
+    }
+
+    @Test
     void exportedProductEvidenceContractContainsNoDomainPersistenceFrameworkOrPricingTypes() {
         noClasses().that().resideInAPackage(ROOT_PACKAGE + ".product.application.api..")
                 .should().dependOnClassesThat().resideInAnyPackage(
