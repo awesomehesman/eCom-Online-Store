@@ -1,5 +1,6 @@
 package com.enterprise.fashion.ecommerce.product.adapter.out.evidence;
 
+import java.util.List;
 import java.util.UUID;
 
 import com.enterprise.fashion.ecommerce.product.application.evidence.ProductEvidenceEvent;
@@ -19,16 +20,19 @@ import com.enterprise.fashion.ecommerce.product.application.visibility.ProductPu
 import com.enterprise.fashion.ecommerce.product.domain.model.Product;
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductAttributeStandard;
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductFamily;
+import com.enterprise.fashion.ecommerce.product.domain.model.ProductContent;
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductId;
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductLifecycle;
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductRevision;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -38,6 +42,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * Integration tests for content acceptance recording.
@@ -53,7 +60,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * </ul>
  */
 @Tag("integration")
-@SpringBootTest
+@SpringBootTest(properties = "product.catalogue.cursor-secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+@AutoConfigureMockMvc
 @Testcontainers
 class ProductContentAcceptanceIntegrationTest {
     @Container
@@ -68,6 +76,7 @@ class ProductContentAcceptanceIntegrationTest {
     @Autowired private ProductPublicationEvidencePort publicationEvidencePort;
     @Autowired private PlatformTransactionManager manager;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private MockMvc http;
 
     @Autowired(required = false) private PublishProduct publishProduct;
 
@@ -436,12 +445,15 @@ class ProductContentAcceptanceIntegrationTest {
     }
 
     @Test
-    void withdrawalBehaviorPreservesHistoryWhenSupported() {
-        Product product = createProduct();
+    void invalidatingUnconfirmedContentPreservesHistoryAndKeepsPublicReadsClosed() throws Exception {
+        var product = new Product(new ProductId(UUID.randomUUID().toString()), ProductFamily.ACCESSORIES,
+                ProductAttributeStandard.INITIAL, false, false)
+                .withRepresentation(new ProductContent("PRIVATE PRODUCT TITLE", "PRIVATE PRODUCT DESCRIPTION"), List.of());
+        products.create(product);
         UUID originalEvidenceId = UUID.randomUUID();
 
         // Record initial observation
-        useCase.record(new RecordProductContentAcceptance.Command(
+        var recorded = useCase.record(new RecordProductContentAcceptance.Command(
                 originalEvidenceId,
                 product.id(),
                 product.revision(),
@@ -451,6 +463,13 @@ class ProductContentAcceptanceIntegrationTest {
                 null,
                 "correlation-original"
         ));
+
+        assertThat(recorded).isInstanceOf(RecordProductContentAcceptance.Recorded.class);
+        assertThat(evidenceService.observe(product.id(), ProductEvidenceEvent.Purpose.CONTENT).state())
+                .isEqualTo(ProductEvidenceObservation.State.CURRENT_UNCONFIRMED);
+        // Exercise public reads against a persisted lifecycle fixture without manufacturing authority.
+        jdbc.update("UPDATE product.product SET lifecycle = 'PUBLISHED' WHERE product_id = ?", product.id().value());
+        assertPublicationUnconfirmed(product);
 
         // Record invalidation (via direct store access for test fixture)
         writableTransaction().executeWithoutResult(status -> {
@@ -478,6 +497,22 @@ class ProductContentAcceptanceIntegrationTest {
         var events = observation.history();
         assertThat(events).anyMatch(e -> e.type() == ProductEvidenceEvent.Type.RECORD);
         assertThat(events).anyMatch(e -> e.type() == ProductEvidenceEvent.Type.INVALIDATE);
+        assertPublicationUnconfirmed(product);
+
+        jdbc.update("UPDATE product.product SET lifecycle = 'DRAFT' WHERE product_id = ?", product.id().value());
+        http.perform(get("/api/v1/products/" + product.id().value())).andExpect(status().isNotFound());
+        assertThat(http.perform(get("/api/v1/products")).andExpect(status().isOk()).andReturn()
+                .getResponse().getContentAsString()).isEqualTo("{\"items\":[],\"pageSize\":20,\"nextCursor\":null}");
+    }
+
+    private void assertPublicationUnconfirmed(Product product) throws Exception {
+        for (String path : List.of("/api/v1/products", "/api/v1/products/" + product.id().value())) {
+            var result = http.perform(get(path)).andExpect(status().isServiceUnavailable())
+                    .andExpect(header().string("Cache-Control", "no-store")).andReturn();
+            assertThat(result.getResponse().getContentAsString())
+                    .doesNotContain(product.id().value(), "PRIVATE PRODUCT", "withdrawal-source", "content-review");
+            assertThat(result.getRequest().getSession(false)).isNull();
+        }
     }
 
     @Test

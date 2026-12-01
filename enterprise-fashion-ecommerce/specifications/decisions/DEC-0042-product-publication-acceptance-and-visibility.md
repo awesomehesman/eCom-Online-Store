@@ -4,9 +4,9 @@
 - **Title:** Product Publication Acceptance and Visibility
 - **Type:** Product Decision / Security Decision
 - **Status:** Proposed
-- **Version:** 0.9.0
+- **Version:** 0.10.0
 - **Date:** 2026-10-30
-- **Last Updated:** 2026-11-13
+- **Last Updated:** 2026-11-30
 - **Owner:** Product
 - **Required Accountable Security Review:** Security
 - **Authoritative:** false
@@ -23,10 +23,10 @@ provenance or positive customer visibility. Published lifecycle alone is insuffi
 This record consolidates the Product-owner dispositions from the M1.3B assessment and
 M1.3C instruction. P1–P4 are local disposition labels, not separate DEC identifiers.
 The Product business policy below is explicitly owner-approved; the combined record
-remains Proposed because the accountable Security choices are unresolved. This record
-is not yet authoritative for implementation and does not claim canonical specification
-synchronization. Existing authoritative Security requirements remain binding regardless
-of this record's status.
+remains Proposed while controlled implementation prerequisites and operational choices
+remain open. The 2026-11-30 dispositions below are the current record of internal
+accountable direction. Earlier packages retain their original scope and review status.
+Existing authoritative Security requirements remain binding.
 
 ## Accountable Dispositions and Approval Provenance
 
@@ -45,6 +45,47 @@ confirmed decisions. Recorded on 2026-10-30; a separate original approval date w
 supplied. No Security approval, independent reviewer, signature or independent human
 review is claimed. A recommendation or an unselected ACCEPT / REJECT / AMEND field is
 not an accountable disposition.
+
+## Founder Accountable Dispositions — Recorded 2026-11-30
+
+The project founder issued these internal dispositions in the appointed capacities
+under [Decision Index §§16.1–17](../../.ai/core/DECISIONS.md), in response to the
+consolidated PUB-D01–PUB-D27 package for DEC-0042 v0.9.0 and DEC-0012 v0.5.0.
+All confirmations retain the package conditions and exclusions. The earlier
+packages record the proposal and evidence as they stood at their respective dates.
+
+| Capacity | Scope | Disposition and conditions |
+| --- | --- | --- |
+| Product | PUB-D01–PUB-D05, PUB-D19 | CONFIRM WITH CONDITIONS. Carry forward P1/P2/P4, bind evidence to the exact current Product revision and immutable asset/association subject, require at least one eligible Product-level image with both rights and Security acceptance, keep evidence invalidation separate from unpublication, and apply final visibility and Product-owned contextual authorization. |
+| Security | PUB-D06–PUB-D13 | CONFIRM WITH CONDITIONS. Use the Product-owned controlled checking boundary, trusted attributable provenance and exact subject binding, explicit check compatibility and invalidation, separate rights and Security acceptance, action-specific risk and assurance, applicable independent approval and protected audit. For the controlled scope only, confirm `product-image-technical-validation` implementation `1.0.0` and `clamav-instream-malware-scan` integration `1.1.0`. Operational checking composition, engine compatibility, freshness, acceptance reuse and revocation guarantees remain subject to applicable review and acceptance. |
+| Identity | PUB-D14–PUB-D17 | CONFIRM WITH CONDITIONS. Preserve trusted identity, action-scoped current assignments, assurance, effective revocation and distinct eligible approver evidence within Identity ownership. Permit scoped synthetic identity and authorization collaborators in the isolated composition. Operational Staff and workload identity activation remains gated. |
+| Administration | PUB-D17–PUB-D18 | CONFIRM WITH CONDITIONS. Coordinate independent approval and blocked outcomes without authority to override missing eligibility, authorization, assurance or independent approval. |
+| Architecture | PUB-D20–PUB-D27 | CONFIRM WITH CONDITIONS. Use a Product-owned producer and observer, exact revision association, committed provenance, owner-local atomicity, reliable uncertainty reconciliation, withdrawal-aware final revalidation and isolated PostgreSQL and HTTP acceptance. Preserve domain ownership and production activation boundaries. |
+| Engineering | PUB-D20–PUB-D27 | CONFIRM WITH CONDITIONS. Proceed only after authority is effective, governing sources are synchronized and applicable concurrence is satisfied. Require executed PostgreSQL integration evidence and isolated positive HTTP acceptance before claiming controlled capability. |
+
+### Controlled implementation and effectiveness
+
+The founder answered **YES** to the isolated implementation scope, conditional
+on effective governing synchronization and applicable concurrence. The scope includes
+a Product-owned durable evidence producer and exact-revision observer, withdrawal-aware
+observation and final visibility revalidation, and isolated positive Catalogue list/detail
+acceptance. Controlled tests may use scoped synthetic collaborators. Positive acceptance
+must traverse the governed producer and real PostgreSQL persistence. Reconcile uncertain
+commits before retry or success. Verify rollback, competing withdrawal and fail-closed
+outcomes, with the unavailable adapter and reject-all policy retained in production.
+
+This Proposed record captures the conditional grant. Under Decision Index §§8 and 17,
+implementation requires effective governing authority, including applicable Product
+specification synchronization and any mandatory concurrence. The founder's internal
+confirmations supply no independent concurrence. Applicable independent approvals,
+specialist review, separation of duties, Security release sign-off and Human Approval
+Gates remain binding.
+
+The founder answered **NO** to operational activation. DEC-0012 v0.5.0 remains Proposed.
+Operational Staff and workload authorization, checking-composition selection, assurance,
+revocation, independent approval, protected audit, withdrawal propagation and activation
+retain their separate gates. Existing Products and historical evidence acquire no
+publication authority. This revision changes no public contract or production composition.
 
 ## Product-Owner Business Disposition — Recorded 2026-11-06
 
@@ -736,6 +777,7 @@ the stated policy/remaining-gate distinction is claimed.
 
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
+| 0.10.0 | 2026-11-30 | Proposed | Recorded founder accountable PUB-D01–PUB-D27 conditional dispositions and isolated implementation scope, preserving governing synchronization, applicable concurrence, fail-closed production composition and separate operational activation gates. |
 | 0.9.0 | 2026-11-13 | Proposed | Recorded recommendation evidence to accept all eight review controls for S1-05 without amendment—action classification, withdrawal sources, issuers, assurance, independent approval, exact scope, propagation/restoration and protected audit/failure handling—while preserving the distinct ten-point proposal, pending accountable Security/Product/Identity/Administration approvals, operational issuance NO-GO, V15 non-authority and publication/visibility default denial. |
 | 0.8.0 | 2026-11-13 | Proposed | Synchronized S1-03 implementation evidence with the existing V14 immutable Product image association binding and exact-match, non-authoritative correlation: recorded Product/revision, media-association/revision, asset UUID/digest/revision and optional Variant binding plus database/application validation; removed the obsolete claim that the technical mapping is missing; preserved pending Product/Security confirmation, approved invalidation/reliance policy, authoritative acceptance, audit, publication and visibility gates. |
 | 0.7.0 | 2026-11-13 | Proposed | Prepared a bounded S1-05 Security-owner disposition for accountable review: classified candidate withdrawal sources and issuers, constrained withdrawal to exact immutable targets, proposed reason, concurrency, conflict, propagation, restoration/recheck and protected-audit behavior, incorporated V15 and withdrawal-aware correlation as non-authoritative implementation evidence, preserved `INFECTED`/`CONFLICTING` precedence and prohibited inferred asset-wide propagation; retained all Security, Product, Identity, Administration, DEC-0012, Staff-authentication, publication and operational-activation approvals as pending. |

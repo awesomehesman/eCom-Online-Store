@@ -65,7 +65,7 @@ public final class PublishProduct {
 
             // 4. Handle non-READY outcomes — no lifecycle mutation permitted
             return switch (assessment.outcome()) {
-                case READY -> attemptLifecycleTransition(product, command.staffPrincipalId());
+                case READY -> transition(products, product);
                 case DENIED -> new NotReady(assessment.reasons());
                 case EVIDENCE_UNAVAILABLE -> new EvidenceUnavailable();
                 case CONFLICTING_EVIDENCE -> new ConflictingEvidence();
@@ -73,12 +73,13 @@ public final class PublishProduct {
         }), "PublishProduct transaction returned null");
     }
 
-    private Result attemptLifecycleTransition(Product product, UUID staffPrincipalId) {
+    static Result transition(ProductPersistencePort products, Product product) {
         // 5. Apply domain transition (returns new immutable aggregate)
         Product published = product.publish();
 
         // 6. Persist lifecycle change with CAS predicate
-        boolean updated = products.updateLifecycle(product.id(), ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED);
+        boolean updated = products.updateLifecycle(product.id(), product.revision(),
+                ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED);
         if (!updated) {
             // Concurrent modification or state changed between load and update
             return new ConcurrencyConflict();

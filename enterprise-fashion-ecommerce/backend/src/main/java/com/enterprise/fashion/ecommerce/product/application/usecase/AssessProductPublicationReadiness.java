@@ -51,6 +51,16 @@ public final class AssessProductPublicationReadiness {
         } catch (RuntimeException unavailable) {
             return unavailable();
         }
+        return evaluate(product, evidence, ProductLifecycle.DRAFT);
+    }
+
+    ProductPublicationReadiness evaluate(Product product, Snapshot evidence, ProductLifecycle expected) {
+        return evaluate(product, evidence, expected, product.media());
+    }
+
+    ProductPublicationReadiness evaluate(Product product, Snapshot evidence, ProductLifecycle expected,
+            List<ProductMedia> selectedMedia) {
+        ProductRevision revision = product.revision();
         if (evidence == null || evidence.availability() == Availability.UNAVAILABLE) {
             return unavailable();
         }
@@ -59,19 +69,19 @@ public final class AssessProductPublicationReadiness {
         }
 
         EnumSet<Reason> reasons = EnumSet.noneOf(Reason.class);
-        if (product.lifecycle() != ProductLifecycle.DRAFT) {
+        if (product.lifecycle() != expected) {
             reasons.add(Reason.PRODUCT_LIFECYCLE_NOT_ELIGIBLE);
         }
         if (product.content() == null || product.variants().isEmpty()) {
             reasons.add(Reason.PRODUCT_REPRESENTATION_INCOMPLETE);
         }
-        if (product.media().stream().noneMatch(media -> media.variantId() == null)) {
+        if (selectedMedia.stream().noneMatch(media -> media.variantId() == null)) {
             reasons.add(Reason.PRODUCT_LEVEL_IMAGE_REQUIRED);
         }
 
         Set<UUID> invalidated = invalidatedEvidence(product, revision, evidence, reasons);
         evaluateContent(product, revision, evidence.contentAcceptances(), invalidated, reasons);
-        for (ProductMedia media : product.media()) {
+        for (ProductMedia media : selectedMedia) {
             evaluateMedia(product, revision, media, evidence, invalidated, reasons);
         }
         if (reasons.contains(Reason.EVIDENCE_CONFLICT)) {

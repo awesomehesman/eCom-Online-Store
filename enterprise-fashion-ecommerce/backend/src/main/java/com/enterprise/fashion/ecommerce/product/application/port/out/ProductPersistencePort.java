@@ -49,11 +49,12 @@ public interface ProductPersistencePort {
     List<ProductId> findCatalogueCandidateIdsAfter(ProductId afterExclusive, int limit);
 
     /**
-     * Atomically transitions lifecycle when expected state matches.
+     * Atomically transitions lifecycle when expected state and representation revision match.
      * Returns false if Product does not exist, lifecycle does not match expected,
      * or concurrent modification occurred. Requires a writable transaction.
      * This operation does not change representation revision — lifecycle is independent.
      * No publication, visibility or authorization evidence is established.
      */
-    boolean updateLifecycle(ProductId id, ProductLifecycle expected, ProductLifecycle target);
+    boolean updateLifecycle(ProductId id, ProductRevision expectedRevision,
+            ProductLifecycle expected, ProductLifecycle target);
 }
