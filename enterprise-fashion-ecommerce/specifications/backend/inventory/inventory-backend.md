@@ -1,9 +1,9 @@
 ---
 title: Inventory Backend Specification
-version: 1.0.0
+version: 1.1.1
 status: Approved
 owner: Backend / Inventory
-last_updated: 2026-09-17
+last_updated: 2026-12-02
 authoritative: false
 scope: BINV
 ---
@@ -85,6 +85,21 @@ Only Inventory behavior MUST establish or change authoritative Stock for the cor
 ### BINV-REQ-016 — Unknown, Stale, and Negative Stock Safety
 
 Unknown, ambiguous, mismatched, or stale Stock MUST NOT be represented as confirmed availability or authorize commitment, and unsupported negative-Stock outcomes MUST fail distinctly without inventing backorder, preorder, or negative-Stock policy.
+
+#### Controlled initialization and observation
+
+DEC-0045 v1.1.0 and the [internal Stock contract](../../contracts/inventory/internal-stock-initialization-and-observation-contract.md)
+specialize BINV-REQ-008, 012–016 and 037–041 only for the authorized isolated
+composition. Inventory initializes a single immutable attributable fact for the
+exact Variant/location pair. Product and location facts are observed before the
+owner-local write. V22 binds audit to the same fact and uses uniqueness for
+competing operations. Exact-operation reconciliation is independently authorized.
+
+The controlled security review covers reference and authority substitution,
+duplicate effects, invalid quantity, audit omission, uncertain acknowledgement
+and accidental activation. Synthetic evidence remains test-scoped and the write
+composition is absent from normal startup. No Stock adjustment, reservation,
+Available-to-Sell, live authority or public integration is selected.
 
 ### BINV-REQ-017 — Available-to-Sell Authority
 
@@ -454,6 +469,8 @@ BINV selects no warehouse or location topology; reservation duration; backorder 
 
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
+| 1.1.1 | 2026-12-02 | Approved | Synchronized with actual founder INV-D01–INV-D14 confirmation dated 2026-12-02. |
+| 1.1.0 | 2026-12-01 | Approved | Synchronized the bounded controlled Stock initialization and observation requirements. |
 | 1.0.0 | 2026-09-17 | Approved | Promoted BINV following approval-readiness validation with Inventory authority, BEB inheritance, BIDN/BCUS/BPRD boundaries, Open Decisions, Acceptance Criteria, and traceability intact. |
 | 0.1.0 | 2026-09-17 | Draft | Established the initial Inventory Backend Specification with Inventory-only authority, complete BEB applicability, bounded BIDN/BCUS/BPRD consumption, core Inventory integrity, cross-Domain boundaries, open decisions, Acceptance Criteria, and traceability. |
 
