@@ -171,7 +171,8 @@ class BindProductImageAssociationTest {
         @Override public List<Product> loadAll(List<ProductId> ids) { throw new UnsupportedOperationException(); }
         @Override public List<ProductId> findProductIdsAfter(ProductId after, int limit) { throw new UnsupportedOperationException(); }
         @Override public List<ProductId> findCatalogueCandidateIdsAfter(ProductId after, int limit) { throw new UnsupportedOperationException(); }
-        @Override public boolean updateLifecycle(ProductId id, ProductLifecycle expected, ProductLifecycle target) { throw new UnsupportedOperationException(); }
+        @Override public boolean updateLifecycle(ProductId id, ProductRevision expectedRevision,
+                ProductLifecycle expected, ProductLifecycle target) { throw new UnsupportedOperationException(); }
     }
 
     private static final class FakeBindings implements ProductImageAssociationBindingPort {

@@ -396,7 +396,8 @@ class PublishProductTest {
         }
 
         @Override
-        public boolean updateLifecycle(ProductId id, ProductLifecycle expected, ProductLifecycle target) {
+        public boolean updateLifecycle(ProductId id, ProductRevision expectedRevision,
+                ProductLifecycle expected, ProductLifecycle target) {
             updateLifecycleCalled = true;
             lastUpdateExpected = expected;
             lastUpdateTarget = target;

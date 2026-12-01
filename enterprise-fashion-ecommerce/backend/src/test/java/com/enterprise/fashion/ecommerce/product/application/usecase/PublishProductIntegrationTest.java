@@ -21,6 +21,7 @@ import com.enterprise.fashion.ecommerce.product.domain.model.ProductFamily;
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductId;
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductLifecycle;
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductMedia;
+import com.enterprise.fashion.ecommerce.product.domain.model.ProductRevision;
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductVariant;
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductVariantId;
 import com.enterprise.fashion.ecommerce.product.domain.model.VariantConfiguration;
@@ -90,6 +91,12 @@ class PublishProductIntegrationTest {
         return new PublishProduct.Command(id, UUID.randomUUID());
     }
 
+    private boolean updateLifecycle(ProductId id, ProductLifecycle expected, ProductLifecycle target) {
+        var revision = persistencePort.load(id).map(Product::revision)
+                .orElseGet(() -> new ProductRevision("v1_" + "0".repeat(64)));
+        return persistencePort.updateLifecycle(id, revision, expected, target);
+    }
+
     // === Default Evidence Blocks Publication ===
 
     @Test
@@ -119,7 +126,7 @@ class PublishProductIntegrationTest {
         Product before = persistence.load(id).orElseThrow();
 
         // Directly update lifecycle using port (bypassing evidence for this specific test)
-        boolean updated = writes.execute(status -> persistencePort.updateLifecycle(id, ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED));
+        boolean updated = writes.execute(status -> updateLifecycle(id, ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED));
 
         assertThat(updated).isTrue();
         Product after = persistence.load(id).orElseThrow();
@@ -135,12 +142,30 @@ class PublishProductIntegrationTest {
     }
 
     @Test
+    void lifecycleUpdateRejectsStaleRepresentationRevision() {
+        ProductId id = id();
+        createDraft.create(createCommand(id, List.of(), List.of()));
+        Product before = persistence.load(id).orElseThrow();
+        Product changed = before.withRepresentation(new ProductContent("Changed", "A revised description"), List.of());
+        boolean replaced = writes.execute(status -> persistencePort.replaceDraft(changed, before.revision()));
+        assertThat(replaced).isTrue();
+
+        boolean updated = writes.execute(status -> persistencePort.updateLifecycle(id, before.revision(),
+                ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED));
+
+        assertThat(updated).isFalse();
+        Product after = persistence.load(id).orElseThrow();
+        assertThat(after.lifecycle()).isEqualTo(ProductLifecycle.DRAFT);
+        assertThat(after.revision()).isEqualTo(changed.revision());
+    }
+
+    @Test
     void lifecycleUpdateFailsOnLifecycleMismatch() {
         ProductId id = id();
         createDraft.create(createCommand(id, List.of(), List.of()));
 
         // Try to update from PUBLISHED when it's actually DRAFT
-        boolean updated = writes.execute(status -> persistencePort.updateLifecycle(id, ProductLifecycle.PUBLISHED, ProductLifecycle.ARCHIVED));
+        boolean updated = writes.execute(status -> updateLifecycle(id, ProductLifecycle.PUBLISHED, ProductLifecycle.ARCHIVED));
 
         assertThat(updated).isFalse();
         // Verify unchanged
@@ -152,7 +177,7 @@ class PublishProductIntegrationTest {
     void lifecycleUpdateFailsForNonexistentProduct() {
         ProductId nonexistent = new ProductId("nonexistent-" + UUID.randomUUID());
 
-        boolean updated = writes.execute(status -> persistencePort.updateLifecycle(nonexistent, ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED));
+        boolean updated = writes.execute(status -> updateLifecycle(nonexistent, ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED));
 
         assertThat(updated).isFalse();
     }
@@ -165,12 +190,12 @@ class PublishProductIntegrationTest {
         createDraft.create(createCommand(id, List.of(), List.of()));
 
         // DRAFT → PUBLISHED
-        Boolean updated1 = writes.execute(status -> persistencePort.updateLifecycle(id, ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED));
+        Boolean updated1 = writes.execute(status -> updateLifecycle(id, ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED));
         assertThat(updated1).isTrue();
         assertThat(persistence.load(id).orElseThrow().lifecycle()).isEqualTo(ProductLifecycle.PUBLISHED);
 
         // PUBLISHED → ARCHIVED
-        Boolean updated2 = writes.execute(status -> persistencePort.updateLifecycle(id, ProductLifecycle.PUBLISHED, ProductLifecycle.ARCHIVED));
+        Boolean updated2 = writes.execute(status -> updateLifecycle(id, ProductLifecycle.PUBLISHED, ProductLifecycle.ARCHIVED));
         assertThat(updated2).isTrue();
         assertThat(persistence.load(id).orElseThrow().lifecycle()).isEqualTo(ProductLifecycle.ARCHIVED);
 
@@ -192,7 +217,7 @@ class PublishProductIntegrationTest {
         createDraft.create(createCommand(id, List.of(variant), List.of(media)));
 
         // Directly transition to PUBLISHED
-        Boolean updated = writes.execute(status -> persistencePort.updateLifecycle(id, ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED));
+        Boolean updated = writes.execute(status -> updateLifecycle(id, ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED));
         assertThat(updated).isTrue();
 
         // Verify PUBLISHED in database
@@ -230,7 +255,7 @@ class PublishProductIntegrationTest {
                     ready.countDown();
                     start.await();
                     boolean updated = writes.execute(status ->
-                            persistencePort.updateLifecycle(id, ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED));
+                            updateLifecycle(id, ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED));
                     if (updated) {
                         successCount.incrementAndGet();
                     }
@@ -269,7 +294,7 @@ class PublishProductIntegrationTest {
     void useCaseReturnsNotDraftForPublishedProduct() {
         ProductId id = id();
         createDraft.create(createCommand(id, List.of(), List.of()));
-        writes.execute(status -> persistencePort.updateLifecycle(id, ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED));
+        writes.execute(status -> updateLifecycle(id, ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED));
 
         var result = publishProduct.publish(publishCommand(id));
 
@@ -281,8 +306,8 @@ class PublishProductIntegrationTest {
     void useCaseReturnsNotDraftForArchivedProduct() {
         ProductId id = id();
         createDraft.create(createCommand(id, List.of(), List.of()));
-        writes.execute(status -> persistencePort.updateLifecycle(id, ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED));
-        writes.execute(status -> persistencePort.updateLifecycle(id, ProductLifecycle.PUBLISHED, ProductLifecycle.ARCHIVED));
+        writes.execute(status -> updateLifecycle(id, ProductLifecycle.DRAFT, ProductLifecycle.PUBLISHED));
+        writes.execute(status -> updateLifecycle(id, ProductLifecycle.PUBLISHED, ProductLifecycle.ARCHIVED));
 
         var result = publishProduct.publish(publishCommand(id));
 

@@ -1,9 +1,9 @@
 ---
 title: DECISIONS
-version: 1.0.117
+version: 1.0.118
 status: Approved
 owner: Architecture
-last_updated: 2026-11-27
+last_updated: 2026-11-30
 authoritative: true
 review_cycle: Quarterly
 ---
@@ -623,6 +623,13 @@ DEC-0024 and DEC-0042 remain Proposed. Policy acceptance is not implementation o
 authorization: no Stock implementation, operational initialization, production seeding,
 API/schema implementation, operational permissions, Staff mappings or deployment is authorized.
 
+DEC-0042 0.10.0 remains Proposed and non-authoritative. It records the founder’s internal
+PUB-D01–PUB-D27 dispositions dated 2026-11-30 and conditional authorization for an
+isolated Product-owned evidence producer and observer, real PostgreSQL verification and
+isolated positive HTTP acceptance. Effective governing synchronization and applicable
+concurrence remain prerequisites. DEC-0012 remains Proposed, production remains fail-closed,
+and operational activation is not authorized.
+
 DEC-0044 0.2.0 remains Proposed and non-authoritative. The Product/business owner approved A2, B1, C1 and D1 on 2026-11-04 in that capacity only. Security, Identity, Administration, Pricing and Engineering/Architecture dispositions, concrete Staff mappings through DEC-0012 governance, authorization outcome Contracts and audit guarantees remain pending; no operational Pricing write authority is granted. DEC-0012 remains Proposed and DEC-0043 remains Accepted.
 
 DEC-0043 1.0.0 is Accepted and authoritative within its bounded commercial scope, following explicit Product/business-owner acceptance without amendments on 2026-11-03, effective the same day. PRODUCT.md and the Pricing domain/backend specifications are synchronized with Variant-level positive ZAR base pricing, single-current assignment, no Product fallback, immediate committed applicability and revision-preserving replacement/withdrawal. Product identity, Order history and unresolved tax, promotion, authorization and implementation boundaries remain preserved; acceptance is not operational authorization or release readiness.
@@ -819,6 +826,7 @@ The exception MUST be explicit, time-bound, auditable, and reviewed before expir
 
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
+| 1.0.118 | 2026-11-30 | Approved | Synchronized Proposed DEC-0042 v0.10.0 with the founder’s conditional PUB-D01–PUB-D27 dispositions and bounded isolated implementation scope, preserving governing synchronization, applicable concurrence and operational activation gates. |
 | 1.0.117 | 2026-11-27 | Approved | Synchronized Proposed DEC-0048 v0.2.1 with DISP-01 and recorded the integrated controlled persistence and screening baseline. Preserved existing comparison authority and recorded the M3B-05 isolated intent authorization after integration. |
 | 1.0.116 | 2026-11-27 | Approved | Indexed the accountable registration dispositions and scoped controlled implementation eligibility after integration, with remaining mechanism, contract and operational gates preserved. |
 | 1.0.115 | 2026-11-27 | Approved | Recorded the founder-led internal accountable appointment and its limits under existing decision authority and review rules. |

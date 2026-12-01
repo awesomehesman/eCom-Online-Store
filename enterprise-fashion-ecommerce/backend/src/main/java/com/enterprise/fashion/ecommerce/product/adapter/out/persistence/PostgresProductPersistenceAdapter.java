@@ -294,18 +294,21 @@ public class PostgresProductPersistenceAdapter implements ProductPersistencePort
     }
 
     @Override
-    public boolean updateLifecycle(ProductId id, ProductLifecycle expected, ProductLifecycle target) {
+    public boolean updateLifecycle(ProductId id, ProductRevision expectedRevision,
+            ProductLifecycle expected, ProductLifecycle target) {
         Objects.requireNonNull(id);
+        Objects.requireNonNull(expectedRevision);
         Objects.requireNonNull(expected);
         Objects.requireNonNull(target);
         requireTransaction(false);
         int updated = jdbc.sql("""
                 UPDATE product.product SET lifecycle = :target
-                WHERE product_id = :id AND lifecycle = :expected
+                WHERE product_id = :id AND lifecycle = :expected AND representation_revision = :revision
                 """)
                 .param("target", target.name())
                 .param("id", id.value())
                 .param("expected", expected.name())
+                .param("revision", expectedRevision.value())
                 .update();
         return updated == 1;
     }

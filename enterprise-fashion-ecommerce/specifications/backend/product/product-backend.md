@@ -1,9 +1,9 @@
 ---
 title: Product Catalogue Backend Specification
-version: 1.0.0
+version: 1.1.0
 status: Approved
 owner: Backend / Product
-last_updated: 2026-09-17
+last_updated: 2026-11-30
 authoritative: false
 scope: BPRD
 ---
@@ -115,6 +115,69 @@ Only governed Product behavior MAY establish Product publication state; Category
 ### BPRD-REQ-023 — Visibility Eligibility
 
 BPRD MAY expose Product-owned catalogue visibility eligibility only from current governed Product evidence and MUST distinguish unpublished, archived, incomplete, unauthorized, unavailable, stale, and uncertain outcomes without establishing final Customer eligibility or purchasability.
+
+#### Controlled Product evidence acceptance — BPRD-REQ-021–023
+
+The [2026-11-30 PUB-D01–PUB-D27 dispositions](../../decisions/DEC-0042-product-publication-acceptance-and-visibility.md#founder-accountable-dispositions--recorded-2026-11-30)
+define the conditions for isolated implementation. For that scope:
+
+- Product MUST bind Checklist 1.0 acceptance to the exact Product representation revision.
+  Media evidence MUST identify the immutable asset and association revisions, original asset
+  digest and owning Product, including same-Product Variant membership where applicable.
+  At least one eligible Product-level image MUST have separate current usage-rights and
+  compatible Security acceptance. Scoped synthetic collaborators MAY supply governed inputs
+  in the isolated composition. Positive acceptance MUST pass through the Product-owned producer.
+- Product MUST persist attributable acceptance and applicable protected audit atomically
+  under an owner-local transaction and expected revision. Supporting observations and
+  historical rows remain independently attributable. Missing, incompatible, invalidated,
+  withdrawn, conflicting or unavailable evidence MUST withhold positive reliance.
+- Evidence invalidation or withdrawal MUST remove reliance on the exact affected evidence
+  without changing Product lifecycle. Reliance after a covered representation change requires
+  applicable current evidence. Product MUST order final response authorization against
+  relevant revision changes and withdrawal for the same scope. A winning withdrawal
+  withholds positive visibility. Uncertain ordering or currentness follows the existing
+  unavailable outcome. This guarantee applies at response authorization.
+- Product MUST reconcile an uncertain acknowledgement using the exact operation and subject.
+  Committed acceptance, reliable absence, confirmed invalidation or withdrawal, unavailable
+  observation and unresolved mutation outcomes MUST remain distinguishable. Unresolved
+  acknowledgement MUST NOT be reported as successful or replayed blindly.
+- Verify exact-subject admission, rejection and invalidation, concurrent withdrawal, rollback,
+  audit failure, lost acknowledgement and reconstruction against real PostgreSQL. Isolated
+  Catalogue list and detail acceptance MUST exercise eligible representation, concealment,
+  unavailable authority, stale evidence, winning withdrawal and existing HTTP compatibility.
+
+Positive HTTP acceptance also requires governed publication provenance under BPRD-REQ-022
+and Catalogue Contract §7. In the isolated scope, the Product-owned publication operation
+MUST bind the current accepted representation, scoped contextual authority, exact operation,
+lifecycle transition and protected audit to committed publication provenance in the same
+transaction. A synthetic lifecycle fixture may arrange test state. Its lifecycle value
+alone cannot supply publication provenance. Preserve the unavailable evidence adapter and
+reject-all policy in normal startup. Operational publication commands, Staff and workload
+activation, and public activation remain outside this scope.
+
+##### Controlled publication threat review — 2026-11-30
+
+Product and Security own this technical review under Security Standards §§9, 30 and 40.
+The assets are acceptance, publication provenance, audit history and the public Catalogue
+representation. The entry points are isolated Product application operations and the
+existing read-only Catalogue routes. The data flow is scoped synthetic authority and checker
+inputs → Product application validation → Product-owned PostgreSQL write and committed
+observation → final Catalogue authorization. Synthetic producers and actors are fixtures
+with no live tokens, secrets, Customer data or production privileges.
+
+| STRIDE concern | Control and verification required |
+| --- | --- |
+| Spoofing and elevation | Resolve actor and workload authority from scoped collaborators. Check action, exact revision, assurance and applicable distinct approver. Verify substituted actors and unauthorized transitions fail. Keep positive composition in test source. |
+| Tampering and replay | Bind source definitions, immutable asset and association, Product and expected revision to the operation. Verify cross-Product and stale revisions, replay and withdrawn evidence are denied. Protect provenance and audit from mutation by the acting principal. |
+| Repudiation | Commit attributed audit and provenance with the lifecycle effect and observe the exact operation after an uncertain acknowledgement. Verify rollback, reconstruction and lost acknowledgement. |
+| Information disclosure | Return only eligible public representation through existing HTTP semantics. Keep authority details and audit references internal. Verify concealment, unavailable responses and no-store. |
+| Denial of service and concurrency | Order final authorization against same-scope writes. Verify a winning withdrawal or revision change withholds positive output and observation failure stays unavailable. |
+
+The review assumes one owner-local PostgreSQL boundary and isolated synthetic data. It
+does not establish operational issuer trust, production audit access separation, independent
+Security concurrence or a released publication capability. Operational propagation,
+external revocation timing, access control and release sign-off remain gated. The tests
+above are required evidence for controlled capability.
 
 ### BPRD-REQ-024 — Structural Sellability Boundary
 
@@ -449,6 +512,7 @@ BPRD does not establish Category or Search and Discovery backend placement and d
 | --- | --- | --- | --- |
 | 0.1.0 | 2026-09-17 | Draft | Initial Product Catalogue Backend Specification established under Accepted ADR-0004 with Product-only decomposition, complete BEB applicability, bounded BIDN and BCUS consumption, and preserved Category and Search and Discovery authority. |
 | 1.0.0 | 2026-09-17 | Approved | Approved BPRD after approval-readiness review and correction while preserving Product-only decomposition, complete BEB inheritance and applicability, bounded BIDN and BCUS consumption, Domain authority boundaries, and all unresolved Open Decisions. |
+| 1.1.0 | 2026-11-30 | Approved | Synchronized BPRD-REQ-021–023 with the founder-confirmed isolated Product evidence requirements and acceptance conditions. Preserved governing publication provenance, production denial and separate operational gates. |
 
 ## 20. Final Validation
 

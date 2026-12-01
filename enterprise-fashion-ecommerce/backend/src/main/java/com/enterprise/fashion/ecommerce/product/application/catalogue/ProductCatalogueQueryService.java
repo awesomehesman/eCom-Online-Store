@@ -3,11 +3,15 @@ package com.enterprise.fashion.ecommerce.product.application.catalogue;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Function;
 
 import com.enterprise.fashion.ecommerce.product.application.catalogue.ProjectProductCatalogueRepresentation.EligibleProductRepresentation;
 import com.enterprise.fashion.ecommerce.product.application.persistence.ProductPersistenceService;
 import com.enterprise.fashion.ecommerce.product.application.usecase.AssessProductVisibilityReadiness;
 import com.enterprise.fashion.ecommerce.product.domain.model.Product;
+import com.enterprise.fashion.ecommerce.product.application.visibility.ProductVisibilityReadiness;
+import com.enterprise.fashion.ecommerce.product.application.usecase.ProductPublicationOperations.Visibility;
+import com.enterprise.fashion.ecommerce.product.domain.model.ProductMedia;
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductId;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.QueryTimeoutException;
@@ -48,12 +52,21 @@ public final class ProductCatalogueQueryService {
     private final ProductPersistenceService products;
     private final AssessProductVisibilityReadiness readiness;
     private final ProjectProductCatalogueRepresentation projector;
+    private final Function<List<Product>, List<Visibility>> finalAuthorization;
 
     public ProductCatalogueQueryService(ProductPersistenceService products,
             AssessProductVisibilityReadiness readiness, ProjectProductCatalogueRepresentation projector) {
+        this(products, readiness, projector, null);
+    }
+
+    /** The controlled composition supplies an ordered, batch response authorization boundary. */
+    public ProductCatalogueQueryService(ProductPersistenceService products,
+            AssessProductVisibilityReadiness readiness, ProjectProductCatalogueRepresentation projector,
+            Function<List<Product>, List<Visibility>> finalAuthorization) {
         this.products = Objects.requireNonNull(products);
         this.readiness = Objects.requireNonNull(readiness);
         this.projector = Objects.requireNonNull(projector);
+        this.finalAuthorization = finalAuthorization;
     }
 
     public DetailResult detail(ProductId id) {
@@ -61,8 +74,10 @@ public final class ProductCatalogueQueryService {
         try {
             Product product = products.load(id).orElse(null);
             if (product == null) return new NotFound();
-            return switch (readiness.assess(product)) {
-                case VISIBLE -> new Found(project(product));
+            var visibility = finalAuthorization == null ? new Visibility(readiness.assess(product), product.media())
+                    : finalAuthorization.apply(List.of(product)).getFirst();
+            return switch (visibility.outcome()) {
+                case VISIBLE -> new Found(project(product, visibility.media()));
                 case NOT_FOUND, NOT_VISIBLE -> new NotVisible();
                 case EVIDENCE_UNCONFIRMED, AUTHORITY_UNAVAILABLE -> new DetailAuthorityUnavailable();
                 case ERROR -> new DetailError();
@@ -83,6 +98,7 @@ public final class ProductCatalogueQueryService {
             throw new IllegalArgumentException("Incompatible continuation");
         }
         try {
+            if (finalAuthorization != null) return controlledPage(size, cursor);
             ProductCatalogueCandidatePage candidates = products.pageCatalogueCandidates(size, cursor);
             var visible = new ArrayList<ProductCatalogueRepresentation>(candidates.products().size());
             for (Product product : candidates.products()) {
@@ -103,9 +119,59 @@ public final class ProductCatalogueQueryService {
         }
     }
 
+    private ListingResult controlledPage(int size, ProductIdPage.Cursor cursor) {
+        var inspected = new ArrayList<Product>();
+        ProductIdPage.Cursor position = cursor;
+        int visible = 0;
+        // Bound candidate inspection when confirmed ineligible Products fill the raw windows.
+        for (int page = 0; page < 10; page++) {
+            var candidates = products.pageCatalogueCandidates(size, position);
+            inspected.addAll(candidates.products());
+            var outcomes = finalAuthorization.apply(candidates.products());
+            for (var result : outcomes) {
+                switch (result.outcome()) {
+                    case VISIBLE -> visible++;
+                    case NOT_FOUND, NOT_VISIBLE -> { }
+                    case EVIDENCE_UNCONFIRMED, AUTHORITY_UNAVAILABLE -> { return new AuthorityUnavailable(); }
+                    case ERROR -> { return new QueryError(); }
+                }
+            }
+            if (visible > size || candidates.nextCursor() == null) {
+                return authorizePage(size, inspected, candidates.nextCursor() == null);
+            }
+            position = candidates.nextCursor();
+        }
+        return new AuthorityUnavailable();
+    }
+
+    private ListingResult authorizePage(int size, List<Product> inspected, boolean exhausted) {
+        var authorized = finalAuthorization.apply(inspected);
+        var items = new ArrayList<ProductCatalogueRepresentation>(size);
+        ProductId last = null;
+        for (int i = 0; i < authorized.size(); i++) {
+            var result = authorized.get(i);
+            switch (result.outcome()) {
+                case VISIBLE -> {
+                    if (items.size() == size) return new Page(items, size, new ProductIdPage.Cursor(last, size));
+                    Product product = inspected.get(i);
+                    items.add(project(product, result.media()));
+                    last = product.id();
+                }
+                case NOT_FOUND, NOT_VISIBLE -> { }
+                case EVIDENCE_UNCONFIRMED, AUTHORITY_UNAVAILABLE -> { return new AuthorityUnavailable(); }
+                case ERROR -> { return new QueryError(); }
+            }
+        }
+        return exhausted ? new Page(items, size, null) : new AuthorityUnavailable();
+    }
+
     private ProductCatalogueRepresentation project(Product product) {
+        return project(product, product.media());
+    }
+
+    private ProductCatalogueRepresentation project(Product product, List<ProductMedia> media) {
         return projector.project(new EligibleProductRepresentation(product.id(), product.content(), product.family(),
                 product.standard(), product.sizeApplicable(), product.colourApplicable(),
-                product.variants(), product.media()));
+                product.variants(), media));
     }
 }
