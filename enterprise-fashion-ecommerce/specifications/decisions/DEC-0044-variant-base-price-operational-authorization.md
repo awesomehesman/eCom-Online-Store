@@ -4,9 +4,9 @@
 - **Title:** Variant Base-Price Operational Authorization
 - **Type:** Product Decision / Security Decision
 - **Status:** Proposed
-- **Version:** 0.2.0
+- **Version:** 0.3.0
 - **Date:** 2026-11-04
-- **Last Updated:** 2026-11-04
+- **Last Updated:** 2026-12-01
 - **Owner:** Product
 - **Required Accountable Security Review:** Security
 - **Authoritative:** false
@@ -34,8 +34,9 @@ solely in the Product/business capacity. This records the selected business dire
 not Security, Identity, Administration, Pricing or Engineering/Architecture approval.
 The overall decision remains **Proposed and non-authoritative** pending the remaining
 reviews and prerequisites below. **Operational Pricing writes remain blocked.**
-Unconfirmed recommendations are not dispositions. This record is not implementation authority. It changes no DEC-0012, DEC-0043, Approved Specification,
-Contract, code or infrastructure. A required Decision Index entry accompanies it.
+The operational proposal grants no write authority. The founder disposition in §9 records
+the separate controlled scope synchronized through Approved BPRC. DEC-0012 and DEC-0043
+retain their existing authority boundaries.
 
 ## 2. Existing Obligations — Not New Policy Choices
 
@@ -273,6 +274,46 @@ Other accountable dispositions must be recorded and the DEC-0012 relationship re
 through its governance. Product/business approval alone does not approve the overall
 decision or unblock writes without the necessary mappings and operational Contracts.
 
+### Founder disposition for controlled implementation
+
+On 2026-12-01 the founder confirmed PRC-D01–PRC-D12 as recommended, including stated
+conditions and deferred capabilities, and authorized controlled Pricing implementation
+and governing synchronization, subject to applicable independent review. Under Decision
+Index §16.1 this is internal accountable direction. Operational dispositions in §9 remain
+pending and the record remains Proposed.
+
+The source disposition is the founder’s collective confirmation, “I confirm PRC-D01–PRC-D12
+as recommended, including all stated conditions and deferred operational capabilities.”
+PRODUCT-03C.3 explicitly amends PRC-D03. The remaining confirmations share the stated
+conditions below. The source confirmation does not restate an individual recommendation
+or new condition for each identifier.
+
+| Reference | Attributable disposition |
+| --- | --- |
+| PRC-D01 | CONFIRM within the controlled scope and shared conditions below. |
+| PRC-D02 | CONFIRM within the controlled scope and shared conditions below. |
+| PRC-D03 | AMEND. Require an existing assigned head and defer replacement of a withdrawn head. |
+| PRC-D04 | CONFIRM within the controlled scope and shared conditions below. |
+| PRC-D05 | CONFIRM within the controlled scope and shared conditions below. |
+| PRC-D06 | CONFIRM within the controlled scope and shared conditions below. |
+| PRC-D07 | CONFIRM within the controlled scope and shared conditions below. |
+| PRC-D08 | CONFIRM within the controlled scope and shared conditions below. |
+| PRC-D09 | CONFIRM within the controlled scope and shared conditions below. |
+| PRC-D10 | CONFIRM within the controlled scope and shared conditions below. |
+| PRC-D11 | CONFIRM within the controlled scope and shared conditions below. |
+| PRC-D12 | CONFIRM within the controlled scope and shared conditions below. |
+
+Shared conditions are isolated synthetic authority, applicability of mandatory independent
+review, exact governed Product and Pricing scope, and continued deferral of live Staff and
+workload authority, operational activation and public exposure. The approved BPRC scope
+governs executable controlled behavior. No independent human concurrence is recorded.
+
+The isolated scope applies B1, C1 and D1 with scoped synthetic authority in test source.
+Pricing may establish, replace and withdraw one exact Variant assignment, observe its
+current proven head, and reconcile the original committed operation. Replacement in this
+slice requires an existing assigned head. Restoring a withdrawn head remains outside
+this slice. No live actor, Staff assignment, public price or activation follows.
+
 ## 10. Consequences, Compatibility and Implementation Gates
 
 The package makes the minimum three-action boundary reviewable without opening the
@@ -289,7 +330,7 @@ concurrent revision conflict, rollback and uncertain outcomes. Existing internal
 and conditional reads remain non-authorizing. No Java signature, Permission identifier,
 Role hierarchy, Price identifier, schema, migration, HTTP route, tax, rounding, Discount,
 Promotion, Checkout, Order, publication or Inventory policy is selected here.
-This Proposed record authorizes no code change, rollout or write orchestration.
+The operational proposal authorizes no operational write orchestration or rollout. The controlled implementation is governed by the §9 disposition and Approved BPRC.
 
 ## 11. References
 
@@ -310,4 +351,5 @@ This Proposed record authorizes no code change, rollout or write orchestration.
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
 | 0.1.0 | 2026-11-04 | Proposed | Presented bounded unselected Staff/action, lifecycle, Product revalidation/race, authorization-outcome and trusted audit options for Variant base-price operations; recorded all accountable dispositions pending and preserved DEC-0012, DEC-0043 and existing authority boundaries. |
+| 0.3.0 | 2026-12-01 | Proposed | Recorded PRC-D01–PRC-D12 founder dispositions, including the PRC-D03 withdrawn-head amendment, with isolated implementation authority and operational gates preserved. |
 | 0.2.0 | 2026-11-04 | Proposed | Recorded explicit Product/business-only approval of A2, B1, C1 and D1, including lifecycle eligibility, per-operation Product observation with the documented race limitation and trusted audit for all three operations; preserved pending cross-functional reviews, concrete mappings, audit/authorization Contracts and blocked operational writes. |

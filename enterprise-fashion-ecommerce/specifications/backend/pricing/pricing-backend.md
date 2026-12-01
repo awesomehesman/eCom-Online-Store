@@ -1,9 +1,9 @@
 ---
 title: Pricing Backend Specification
-version: 1.1.0
+version: 1.2.0
 status: Approved
 owner: Pricing
-last_updated: 2026-11-03
+last_updated: 2026-12-01
 authoritative: false
 scope: BPRC
 ---
@@ -101,6 +101,33 @@ Every Pricing monetary input, intermediate value exposed across a boundary, comp
 BPRC MUST determine the applicable authoritative Price for the correct governed Product or Product Variant under current Approved Pricing Rules and inputs, distinguish applicable Base Price, Sale Price, and governed components, and reject client, Cart, analytics, cache, or Projection values as authority. Missing, invalid, stale, or changed Price MUST produce an explicit explainable outcome and governed recalculation before commercial commitment without rewriting confirmed Order history or selecting a Price List or scheduled effective-date mechanism.
 
 Under Accepted DEC-0043 1.0.0, effective 2026-11-03, initial V1 base prices MUST reference the owning Product and Variant, use strictly positive ZAR Money, and permit at most one current explicit assignment per Variant with no Product-level fallback. Applicability MUST begin immediately after an authorized, committed operation and continue until explicit replacement or withdrawal; both MUST preserve historical assignment revisions. Missing, invalid, conflicting, obsolete or withdrawn assignments MUST NOT produce a current valid base-price result. Selection MUST NOT use arbitrary precedence or latest-wins resolution. A valid base price MUST NOT establish Product visibility, sellability, tax-inclusive display amounts or Checkout totals. This policy selects no tax, Discount, Promotion, scheduled or customer/channel pricing, currency conversion, rounding or decimal scale. Product input safety, contextual Authorization and confirmed Order history safeguards remain binding.
+
+#### Controlled base-price management — BPRC-REQ-007, 009, 014, 019, 033, 035 and 037
+
+The founder-confirmed isolated scope in [DEC-0044 §9](../../decisions/DEC-0044-variant-base-price-operational-authorization.md)
+uses the [Pricing authorization contract](../../contracts/pricing/internal-base-price-authorization-contract.md)
+for exact intent, Product evidence and authority. Acquire a fresh coherent Product observation
+before the Pricing transaction. The trusted decision binds the immutable intent and observation,
+current actor assignment and assurance references, and a current distinct eligible approval
+bound to that decision where required. Unknown approval applicability and stale, revoked,
+inconsistent or unavailable authority block mutation. PRC-D03 permits controlled replacement
+only from an existing assigned head.
+Product and Pricing observations remain independent. An unobserved Product change can
+intervene before Pricing commits. Under Pricing's local transaction, apply V8's exact head
+guard and commit the bound operation audit with the revision. A transaction identity stamped
+by PostgreSQL on insertion prevents attaching provenance to a revision from an earlier
+transaction. Failed required audit must
+roll back the mutation. Reconcile uncertain acknowledgement by original intent and operation
+identity in a fresh Pricing transaction. Current observation preserves upstream absence and
+non-association, confirmed absence of a Pricing assignment, historical, inconsistent,
+conflicting, unproven and unavailable outcomes. Prior commitment remains separately observable. Synthetic authority and the controlled entry point are isolated from normal startup.
+
+The controlled threat review covers forged or substituted authority, replay, missing audit,
+and incorrect public exposure. Tests must exercise scoped decision binding and denial,
+competing writes, immutable audit, rollback, lost acknowledgement and normal-startup
+isolation. No live credentials or personal data are required. Security and Pricing own the
+remaining operational actor trust, revocation, audit access/retention and deployment review.
+This assessment supplies technical evidence only.
 
 ### BPRC-REQ-020 — Discount Calculation Boundary
 
@@ -503,6 +530,7 @@ The completed governance review for this promotion confirmed complete Pricing Do
 | 1.1.0 | 2026-11-03 | Approved | Synchronized Accepted DEC-0043 initial Variant-level positive ZAR base-price assignments, immediate committed applicability, deterministic selection and retained revisions; preserved Product ownership, Order history, existing requirement identifiers and unrelated policy/implementation boundaries. |
 | 1.0.0 | 2026-09-17 | Approved | Promoted BPRC following completed governance review, preserving Pricing-only authority, complete Pricing Domain and BEB coverage, bounded upstream consumption, Open Product and Architecture Decisions, and the unresolved downstream backend roadmap. |
 | 0.1.0 | 2026-09-17 | Draft | Established the initial Pricing Backend Specification with Pricing-only authority, complete Pricing Domain coverage, complete BEB applicability, bounded BIDN/BCUS/BPRD/BINV consumption, open decisions, Acceptance Criteria, and traceability. |
+| 1.2.0 | 2026-12-01 | Approved | Synchronized bounded controlled base-price authorization, provenance and reconciliation requirements. |
 
 ## 19. Final Validation
 
