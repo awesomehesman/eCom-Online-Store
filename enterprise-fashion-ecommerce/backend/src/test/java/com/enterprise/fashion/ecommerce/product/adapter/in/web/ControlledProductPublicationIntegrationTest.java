@@ -280,33 +280,33 @@ class ControlledProductPublicationIntegrationTest {
      * F02: Verifies generation compatibility enforcement with full republication cycle.
      * A stale projection constructed from an earlier publication must not automatically
      * acquire authority from a newer publication at the same representation revision.
-     * 
+     *
      * After withdrawal, unpublication, and republication at a new epoch, the original
      * projection is correctly reevaluated against current state.
      */
     @Test
     void staleProjectionDeniedAfterWithdrawUnpublishRepublishAtSameRevision() throws Exception {
         var product = fixture("controlled-f02-stale", true);
-        
+
         // 1. Establish original acceptance
         var originalAccept = accept(product);
-        
+
         // 2. Establish original publication
         var originalPublish = command(product);
         authority.grant(originalPublish, Action.PUBLISH, originalAccept.operation());
         assertThat(operations.publish(originalPublish, originalAccept.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         // 3. Construct and cache the original projection
         Product originalProjection = products.load(product.id()).orElseThrow();
         assertThat(originalProjection.lifecycle()).isEqualTo(ProductLifecycle.PUBLISHED);
         ProductRevision originalRevision = originalProjection.revision();
         String url = BASE + "/" + product.id().value();
         assertThat(http.getForEntity(url, JsonNode.class).getStatusCode().value()).isEqualTo(200);
-        
+
         // 4. Authorize original projection - should succeed
         var originalVisibility = operations.authorizeVisibility(List.of(originalProjection));
         assertThat(originalVisibility.getFirst().outcome()).isEqualTo(ProductVisibilityReadiness.VISIBLE);
-        
+
         String hero = product.media().getFirst().id();
         String optional = product.media().getLast().id();
         assertThat(originalVisibility.getFirst().media()).extracting(ProductMedia::id).containsExactly(hero, optional);
@@ -315,37 +315,37 @@ class ControlledProductPublicationIntegrationTest {
         var withdrawal = command(product);
         authority.grant(withdrawal, Action.WITHDRAW, originalAccept.operation());
         assertThat(operations.withdraw(withdrawal, originalAccept.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         // 6. Verify original projection returns NOT_VISIBLE after withdrawal
         var afterWithdrawalVisibility = operations.authorizeVisibility(List.of(originalProjection));
         assertThat(afterWithdrawalVisibility.getFirst().outcome()).isEqualTo(ProductVisibilityReadiness.NOT_VISIBLE);
-        
+
         // 7. Governed unpublish to return to DRAFT
         var unpublish = command(product);
         authority.grant(unpublish, Action.UNPUBLISH, originalAccept.operation());
         assertThat(operations.unpublish(unpublish, originalAccept.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         // Verify lifecycle returned to DRAFT
         Product afterUnpublish = products.load(product.id()).orElseThrow();
         assertThat(afterUnpublish.lifecycle()).isEqualTo(ProductLifecycle.DRAFT);
         assertThat(afterUnpublish.revision()).isEqualTo(originalRevision); // Same revision
-        
+
         // 8. Renew epoch to enable fresh acceptance at same revision
         var renewCmd = new Command(UUID.randomUUID(), new Scope(product.id(), originalRevision), "f02-renew");
         authority.grant(renewCmd, Action.RENEW_EPOCH, originalAccept.operation());
         assertThat(operations.renewEpoch(renewCmd, originalAccept.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         // 9. Establish fresh acceptance at same revision, new epoch
         var freshAccept = command(afterUnpublish);
         authority.grant(freshAccept, Action.ACCEPT);
         authority.evidence.set(authority.snapshot(afterUnpublish, authority.subjects.get(product.id()).subList(0, 1)));
         assertThat(operations.accept(freshAccept)).isEqualTo(Mutation.COMMITTED);
-        
+
         // 10. Establish new publication at same representation revision
         var freshPublish = command(afterUnpublish);
         authority.grant(freshPublish, Action.PUBLISH, freshAccept.operation());
         assertThat(operations.publish(freshPublish, freshAccept.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         // 11. Verify fresh projection succeeds
         Product freshProjection = products.load(product.id()).orElseThrow();
         assertThat(freshProjection.lifecycle()).isEqualTo(ProductLifecycle.PUBLISHED);
@@ -353,7 +353,7 @@ class ControlledProductPublicationIntegrationTest {
         var freshVisibility = operations.authorizeVisibility(List.of(freshProjection));
         assertThat(freshVisibility.getFirst().outcome()).isEqualTo(ProductVisibilityReadiness.VISIBLE);
         assertThat(http.getForEntity(url, JsonNode.class).getStatusCode().value()).isEqualTo(200);
-        
+
         // 12. Verify original projection is reevaluated against current state
         // The original projection had the same revision, so it's reevaluated as the fresh one
         var originalReauthorized = operations.authorizeVisibility(List.of(originalProjection));
@@ -378,7 +378,7 @@ class ControlledProductPublicationIntegrationTest {
         String sha256 = jdbc.sql("""
                 SELECT sha256 FROM product.product_image_quarantine WHERE product_id = :product
                 """).param("product", product.id().value()).query(String.class).single();
-        
+
         // Insert a real security check record (non-authoritative observation)
         UUID realCheckId = UUID.randomUUID();
         jdbc.sql("""
@@ -391,7 +391,7 @@ class ControlledProductPublicationIntegrationTest {
                         'NOT_PERFORMED', false)
                 """).param("checkId", realCheckId).param("asset", assetId)
                 .param("product", product.id().value()).param("sha256", sha256).update();
-        
+
         // Create a snapshot with the real check_id as evidenceId
         var media = authority.subjects.get(product.id()).getFirst();
         var realSecuritySnapshot = new Snapshot(Availability.AVAILABLE,
@@ -404,21 +404,21 @@ class ControlledProductPublicationIntegrationTest {
                 List.of(new MediaAssociationAcceptance(UUID.randomUUID(), product.id(), product.revision(),
                         media, ASSOCIATION, Result.ACCEPTED, Validity.CURRENT)),
                 List.of());
-        
+
         // Accept and publish with real security observation reference
         var acceptCmd = command(product);
         authority.grant(acceptCmd, Action.ACCEPT);
         authority.evidence.set(realSecuritySnapshot);
         assertThat(operations.accept(acceptCmd)).isEqualTo(Mutation.COMMITTED);
-        
+
         var publishCmd = command(product);
         authority.grant(publishCmd, Action.PUBLISH, acceptCmd.operation());
         assertThat(operations.publish(publishCmd, acceptCmd.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         // Verify visibility before withdrawal
         String url = BASE + "/" + product.id().value();
         assertThat(http.getForEntity(url, JsonNode.class).getStatusCode().value()).isEqualTo(200);
-        
+
         // Withdraw the real security observation by its actual check_id
         jdbc.sql("""
                 INSERT INTO product.product_image_evidence_withdrawal
@@ -428,7 +428,7 @@ class ControlledProductPublicationIntegrationTest {
                 VALUES (:withdrawal, :checkId, NULL, NULL, NULL, clock_timestamp(),
                         'F03 security finding test', 'SECURITY_FINDING', false)
                 """).param("withdrawal", UUID.randomUUID()).param("checkId", realCheckId).update();
-        
+
         // Verify supportingEvidenceWithdrawn detects the withdrawal by real check_id
         var store = new JdbcProductPublicationOperationStore(jdbc, json);
         Boolean withdrawn = transaction(transactionManager).execute(status -> {
@@ -436,7 +436,7 @@ class ControlledProductPublicationIntegrationTest {
             return store.supportingEvidenceWithdrawn(realCheckId);
         });
         assertThat(withdrawn).isTrue();
-        
+
         // HTTP visibility now fails because the only hero media's security observation is withdrawn
         assertThat(http.getForEntity(url, JsonNode.class).getStatusCode().value()).isEqualTo(404);
     }
@@ -454,7 +454,7 @@ class ControlledProductPublicationIntegrationTest {
         String sha256 = jdbc.sql("""
                 SELECT sha256 FROM product.product_image_quarantine WHERE product_id = :product
                 """).param("product", product.id().value()).query(String.class).single();
-        
+
         // Create real security check for both media
         UUID realCheckId1 = UUID.randomUUID();
         UUID realCheckId2 = UUID.randomUUID();
@@ -470,11 +470,11 @@ class ControlledProductPublicationIntegrationTest {
                     """).param("checkId", checkId).param("asset", assetId)
                     .param("product", product.id().value()).param("sha256", sha256).update();
         }
-        
+
         var subjects = authority.subjects.get(product.id());
         UUID rightsId1 = UUID.randomUUID();
         UUID rightsId2 = UUID.randomUUID();
-        
+
         // Create snapshot with real check IDs and trackable rights IDs
         var snapshot = new Snapshot(Availability.AVAILABLE,
                 List.of(new ContentAcceptance(UUID.randomUUID(), product.id(), product.revision(),
@@ -492,20 +492,20 @@ class ControlledProductPublicationIntegrationTest {
                         new MediaAssociationAcceptance(UUID.randomUUID(), product.id(), product.revision(),
                                 subjects.get(1), ASSOCIATION, Result.ACCEPTED, Validity.CURRENT)),
                 List.of());
-        
+
         // Accept and publish
         var acceptCmd = command(product);
         authority.grant(acceptCmd, Action.ACCEPT);
         authority.evidence.set(snapshot);
         assertThat(operations.accept(acceptCmd)).isEqualTo(Mutation.COMMITTED);
-        
+
         var publishCmd = command(product);
         authority.grant(publishCmd, Action.PUBLISH, acceptCmd.operation());
         assertThat(operations.publish(publishCmd, acceptCmd.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         String url = BASE + "/" + product.id().value();
         assertThat(http.getForObject(url, JsonNode.class).path("media").size()).isEqualTo(2);
-        
+
         // Withdraw rights for second media (variant) only - hero remains so product stays visible
         jdbc.sql("""
                 INSERT INTO product.product_image_evidence_withdrawal
@@ -515,11 +515,11 @@ class ControlledProductPublicationIntegrationTest {
                 VALUES (:withdrawal, NULL, NULL, NULL, :rightsId, clock_timestamp(),
                         'Rights revocation test', 'RIGHTS_REVOCATION', false)
                 """).param("withdrawal", UUID.randomUUID()).param("rightsId", rightsId2).update();
-        
+
         // Variant media is now ineligible due to rights withdrawal, but hero remains
         var afterRightsWithdrawal = http.getForObject(url, JsonNode.class);
         assertThat(afterRightsWithdrawal.path("media").size()).isEqualTo(1);
-        
+
         // Withdraw security for hero media (independent of rights)
         jdbc.sql("""
                 INSERT INTO product.product_image_evidence_withdrawal
@@ -529,10 +529,10 @@ class ControlledProductPublicationIntegrationTest {
                 VALUES (:withdrawal, :checkId, NULL, NULL, NULL, clock_timestamp(),
                         'Security finding test', 'SECURITY_FINDING', false)
                 """).param("withdrawal", UUID.randomUUID()).param("checkId", realCheckId1).update();
-        
+
         // Both media now ineligible - product not visible (no hero image)
         assertThat(http.getForEntity(url, JsonNode.class).getStatusCode().value()).isEqualTo(404);
-        
+
         // Verify historical evidence remains intact
         int withdrawalCount = jdbc.sql("""
                 SELECT COUNT(*) FROM product.product_image_evidence_withdrawal
@@ -550,36 +550,36 @@ class ControlledProductPublicationIntegrationTest {
     void acceptanceRenewalViaEpochAdvancementWithoutContentEdit() throws Exception {
         var product = fixture("controlled-f04-renewal");
         ProductRevision originalRevision = product.revision();
-        
+
         // 1. Original acceptance
         var firstAccept = command(product);
         authority.grant(firstAccept, Action.ACCEPT);
         authority.evidence.set(authority.snapshot(product));
         assertThat(operations.accept(firstAccept)).isEqualTo(Mutation.COMMITTED);
-        
+
         long originalEpoch = jdbc.sql("""
                 SELECT acceptance_epoch FROM product.publication_operation WHERE operation_id = :op
                 """).param("op", firstAccept.operation()).query(Long.class).single();
-        
+
         // 2. Invalidation
         var invalidation = command(product);
         authority.grant(invalidation, Action.INVALIDATE, firstAccept.operation());
         assertThat(operations.invalidate(invalidation, firstAccept.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         // 3. Old acceptance remains ineligible
         assertThat(operations.observe(firstAccept, Action.ACCEPT, null)).isEqualTo(Observation.INVALIDATED_OR_WITHDRAWN);
-        
+
         // 4. Attempt acceptance at same epoch - blocked
         var blockedAccept = command(product);
         authority.grant(blockedAccept, Action.ACCEPT);
         authority.evidence.set(authority.snapshot(product));
         assertThat(operations.accept(blockedAccept)).isEqualTo(Mutation.CONFLICT);
-        
+
         // 5. Renew epoch (no content change)
         var renewCmd = new Command(UUID.randomUUID(), new Scope(product.id(), originalRevision), "f04-renew");
         authority.grant(renewCmd, Action.RENEW_EPOCH, firstAccept.operation());
         assertThat(operations.renewEpoch(renewCmd, firstAccept.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         assertThat(operations.observe(renewCmd, Action.RENEW_EPOCH, firstAccept.operation()))
                 .isEqualTo(Observation.COMMITTED);
         assertThat(operations.observe(renewCmd, Action.RENEW_EPOCH, UUID.randomUUID()))
@@ -590,36 +590,36 @@ class ControlledProductPublicationIntegrationTest {
                 SELECT acceptance_epoch FROM product.product WHERE product_id = :product
                 """).param("product", product.id().value()).query(Long.class).single();
         assertThat(newEpoch).isEqualTo(originalEpoch + 1);
-        
+
         // 6. Verify identical Product representation revision
         Product afterRenewal = products.load(product.id()).orElseThrow();
         assertThat(afterRenewal.revision()).isEqualTo(originalRevision);
         assertThat(afterRenewal.lifecycle()).isEqualTo(ProductLifecycle.DRAFT);
-        
+
         // 7. Fresh acceptance at new epoch succeeds
         var freshAccept = command(afterRenewal);
         authority.grant(freshAccept, Action.ACCEPT);
         authority.evidence.set(authority.snapshot(afterRenewal));
         assertThat(operations.accept(freshAccept)).isEqualTo(Mutation.COMMITTED);
-        
+
         // 8. Verify immutable history preserved
         int acceptCount = jdbc.sql("""
                 SELECT COUNT(*) FROM product.publication_operation
                 WHERE product_id = :product AND action = 'ACCEPT'
                 """).param("product", product.id().value()).query(Integer.class).single();
         assertThat(acceptCount).isEqualTo(2); // Both acceptances exist
-        
+
         int invalidationCount = jdbc.sql("""
                 SELECT COUNT(*) FROM product.publication_operation
                 WHERE product_id = :product AND action = 'INVALIDATE'
                 """).param("product", product.id().value()).query(Integer.class).single();
         assertThat(invalidationCount).isEqualTo(1); // Invalidation preserved
-        
+
         // 9. Successful publication at same revision, new epoch
         var publishCmd = command(afterRenewal);
         authority.grant(publishCmd, Action.PUBLISH, freshAccept.operation());
         assertThat(operations.publish(publishCmd, freshAccept.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         String url = BASE + "/" + product.id().value();
         assertThat(http.getForEntity(url, JsonNode.class).getStatusCode().value()).isEqualTo(200);
     }
@@ -632,9 +632,9 @@ class ControlledProductPublicationIntegrationTest {
     void unknownRightsAcceptanceIdRejected() throws Exception {
         var product = fixture("controlled-f03-unknown");
         publish(product);
-        
+
         UUID unknownRightsId = UUID.randomUUID();
-        
+
         // Attempt to withdraw an unknown rights acceptance - should fail due to trigger validation
         assertThatThrownBy(() -> jdbc.sql("""
                 INSERT INTO product.product_image_evidence_withdrawal
@@ -655,7 +655,7 @@ class ControlledProductPublicationIntegrationTest {
         var product = fixture("controlled-f03-ordering");
         var subjects = authority.subjects.get(product.id());
         UUID rightsId = UUID.randomUUID();
-        
+
         // Create snapshot with trackable rights ID
         var snapshot = new Snapshot(Availability.AVAILABLE,
                 List.of(new ContentAcceptance(UUID.randomUUID(), product.id(), product.revision(),
@@ -667,16 +667,16 @@ class ControlledProductPublicationIntegrationTest {
                 List.of(new MediaAssociationAcceptance(UUID.randomUUID(), product.id(), product.revision(),
                         subjects.getFirst(), ASSOCIATION, Result.ACCEPTED, Validity.CURRENT)),
                 List.of());
-        
+
         var acceptCmd = command(product);
         authority.grant(acceptCmd, Action.ACCEPT);
         authority.evidence.set(snapshot);
         assertThat(operations.accept(acceptCmd)).isEqualTo(Mutation.COMMITTED);
-        
+
         var publishCmd = command(product);
         authority.grant(publishCmd, Action.PUBLISH, acceptCmd.operation());
         assertThat(operations.publish(publishCmd, acceptCmd.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         // Verify rights acceptance was recorded in Product-owned table
         int rightsCount = jdbc.sql("""
                 SELECT COUNT(*) FROM product.product_usage_rights_acceptance
@@ -684,7 +684,7 @@ class ControlledProductPublicationIntegrationTest {
                 """).param("rightsId", rightsId).param("product", product.id().value())
                 .query(Integer.class).single();
         assertThat(rightsCount).isEqualTo(1);
-        
+
         // Withdraw rights - this should acquire the Product ordering boundary
         jdbc.sql("""
                 INSERT INTO product.product_image_evidence_withdrawal
@@ -694,7 +694,7 @@ class ControlledProductPublicationIntegrationTest {
                 VALUES (:withdrawal, NULL, NULL, NULL, :rightsId, clock_timestamp(),
                         'Ordering test', 'RIGHTS_REVOCATION', false)
                 """).param("withdrawal", UUID.randomUUID()).param("rightsId", rightsId).update();
-        
+
         // Visibility should now fail
         String url = BASE + "/" + product.id().value();
         assertThat(http.getForEntity(url, JsonNode.class).getStatusCode().value()).isEqualTo(404);
@@ -723,23 +723,23 @@ class ControlledProductPublicationIntegrationTest {
     void renewalTargetingWrongProductOrRevisionDenied() throws Exception {
         var product1 = fixture("controlled-f04-wrong-p1");
         var product2 = fixture("controlled-f04-wrong-p2");
-        
+
         // Accept and invalidate for product1
         var accept1 = command(product1);
         authority.grant(accept1, Action.ACCEPT);
         authority.evidence.set(authority.snapshot(product1));
         assertThat(operations.accept(accept1)).isEqualTo(Mutation.COMMITTED);
-        
+
         var invalidate1 = command(product1);
         authority.grant(invalidate1, Action.INVALIDATE, accept1.operation());
         assertThat(operations.invalidate(invalidate1, accept1.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         // Attempt renewal using product2's scope - should fail (wrong Product, revision mismatch)
-        var wrongProductCmd = new Command(UUID.randomUUID(), 
+        var wrongProductCmd = new Command(UUID.randomUUID(),
                 new Scope(product2.id(), product2.revision()), "f04-wrong-product");
         authority.grant(wrongProductCmd, Action.RENEW_EPOCH, accept1.operation());
         assertThat(operations.renewEpoch(wrongProductCmd, accept1.operation())).isEqualTo(Mutation.DENIED);
-        
+
         // Attempt renewal using wrong revision - should fail
         var wrongRevisionCmd = new Command(UUID.randomUUID(),
                 new Scope(product1.id(), product2.revision()), "f04-wrong-revision");
@@ -755,31 +755,31 @@ class ControlledProductPublicationIntegrationTest {
     void duplicateRenewalDoesNotAdvanceEpochTwice() throws Exception {
         var product = fixture("controlled-f04-duplicate");
         ProductRevision originalRevision = product.revision();
-        
+
         // Accept and invalidate
         var firstAccept = command(product);
         authority.grant(firstAccept, Action.ACCEPT);
         authority.evidence.set(authority.snapshot(product));
         assertThat(operations.accept(firstAccept)).isEqualTo(Mutation.COMMITTED);
-        
+
         var invalidation = command(product);
         authority.grant(invalidation, Action.INVALIDATE, firstAccept.operation());
         assertThat(operations.invalidate(invalidation, firstAccept.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         // First renewal succeeds
         var renewCmd1 = new Command(UUID.randomUUID(), new Scope(product.id(), originalRevision), "f04-first-renew");
         authority.grant(renewCmd1, Action.RENEW_EPOCH, firstAccept.operation());
         assertThat(operations.renewEpoch(renewCmd1, firstAccept.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         long epochAfterFirst = jdbc.sql("""
                 SELECT acceptance_epoch FROM product.product WHERE product_id = :product
                 """).param("product", product.id().value()).query(Long.class).single();
-        
+
         // Second renewal attempt for same underlying acceptance - should fail (unique constraint)
         var renewCmd2 = new Command(UUID.randomUUID(), new Scope(product.id(), originalRevision), "f04-duplicate-renew");
         authority.grant(renewCmd2, Action.RENEW_EPOCH, firstAccept.operation());
         assertThat(operations.renewEpoch(renewCmd2, firstAccept.operation())).isEqualTo(Mutation.DENIED);
-        
+
         // Verify epoch hasn't advanced again
         long epochAfterSecond = jdbc.sql("""
                 SELECT acceptance_epoch FROM product.product WHERE product_id = :product
@@ -795,30 +795,30 @@ class ControlledProductPublicationIntegrationTest {
     void oldWithdrawnEvidenceCannotEstablishFreshAcceptance() throws Exception {
         var product = fixture("controlled-f04-withdrawn");
         ProductRevision originalRevision = product.revision();
-        
+
         // Accept
         var firstAccept = command(product);
         authority.grant(firstAccept, Action.ACCEPT);
         authority.evidence.set(authority.snapshot(product));
         assertThat(operations.accept(firstAccept)).isEqualTo(Mutation.COMMITTED);
-        
+
         // Withdraw (not invalidate)
         var withdrawal = command(product);
         authority.grant(withdrawal, Action.WITHDRAW, firstAccept.operation());
         assertThat(operations.withdraw(withdrawal, firstAccept.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         // Renew epoch (withdrawal makes acceptance eligible for renewal)
         var renewCmd = new Command(UUID.randomUUID(), new Scope(product.id(), originalRevision), "f04-after-withdraw");
         authority.grant(renewCmd, Action.RENEW_EPOCH, firstAccept.operation());
         assertThat(operations.renewEpoch(renewCmd, firstAccept.operation())).isEqualTo(Mutation.COMMITTED);
-        
+
         // Fresh acceptance at new epoch succeeds
         Product afterRenewal = products.load(product.id()).orElseThrow();
         var freshAccept = command(afterRenewal);
         authority.grant(freshAccept, Action.ACCEPT);
         authority.evidence.set(authority.snapshot(afterRenewal));
         assertThat(operations.accept(freshAccept)).isEqualTo(Mutation.COMMITTED);
-        
+
         // Old withdrawn acceptance remains withdrawn
         assertThat(operations.observe(firstAccept, Action.ACCEPT, null)).isEqualTo(Observation.INVALIDATED_OR_WITHDRAWN);
     }

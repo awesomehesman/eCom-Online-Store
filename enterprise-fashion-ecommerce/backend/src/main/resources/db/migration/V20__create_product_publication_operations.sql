@@ -101,7 +101,7 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Publication operation requires current Product scope' USING ERRCODE = '23514';
     END IF;
-    
+
     -- UNPUBLISH transitions lifecycle back to DRAFT after verification
     IF NEW.action = 'UNPUBLISH' THEN
         UPDATE product.product SET lifecycle = 'DRAFT'
@@ -111,7 +111,7 @@ BEGIN
             RAISE EXCEPTION 'Unpublish requires PUBLISHED Product' USING ERRCODE = '23514';
         END IF;
     END IF;
-    
+
     IF NEW.target_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM product.publication_operation
          WHERE operation_id = NEW.target_id AND action = 'ACCEPT'
@@ -190,20 +190,20 @@ BEGIN
         (SELECT product_id FROM product.product_image_malware_observation WHERE observation_id = NEW.malware_observation_id),
         (SELECT product_id FROM product.product_usage_rights_acceptance WHERE acceptance_id = NEW.usage_rights_acceptance_id)
     );
-    
+
     -- Reject withdrawal with unknown or unresolvable target
     IF resolved_product IS NULL THEN
         RAISE EXCEPTION 'Withdrawal target does not resolve to any Product' USING ERRCODE = '23503';
     END IF;
-    
+
     -- Acquire the Product ordering boundary
     UPDATE product.product SET publication_generation = publication_generation
     WHERE product_id = resolved_product;
-    
+
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Withdrawal Product ordering boundary unavailable' USING ERRCODE = '23514';
     END IF;
-    
+
     RETURN NEW;
 END;
 $$;
