@@ -20,13 +20,26 @@ Accepted DEC-0043 governs the initial Variant-level positive ZAR base-price poli
 DEC-0044 0.2.0 remains Proposed and non-authoritative: the Product/business owner approved
 A2, B1, C1 and D1 on 2026-11-04 in that capacity only. Security and other accountable
 reviews remain pending. DEC-0012 remains Proposed; no concrete Staff assignments are
-approved by this document. The selected M2.5E technical direction informs this Draft,
-not an inferred owner acceptance of its complete semantics or dependencies.
+approved by this document. The M2.5E technical direction informs the operational Draft. The controlled portion applies through Approved BPRC and the recorded founder disposition.
 
 Sections below distinguish existing obligations from proposed contract specialization.
-They do not amend Approved specifications, DEC-0012 or DEC-0044. There is no HTTP,
-Staff endpoint, executable Java API, audit infrastructure or persistence implementation
-in this increment. Existing governing requirements remain binding independently.
+They do not amend Approved specifications, DEC-0012 or DEC-0044. The isolated Java command and V21 audit implement the controlled portion. The operational Draft selects no HTTP endpoint, Staff mapping or live authority. Existing governing requirements remain binding independently.
+
+### Controlled applicability recorded 2026-12-01
+
+This document remains Draft for operational authority. The founder-confirmed isolated
+scope is effective through Approved BPRC v1.2.0 and the bounded disposition in DEC-0044 §9.
+That scope applies the exact intents, four authority outcomes, B1 lifecycle matrix, C1
+observation limitation and D1 audit requirements using only scoped test authority.
+Operation identity is an internal UUID whose canonical text identifies the resulting
+Pricing revision. The Pricing-local audit and revision must commit together. Observe
+the exact original intent after uncertain acknowledgement before attempting recovery.
+PRC-D03 defers replacement of withdrawn heads. The controlled command requires current
+assignment and assurance evidence, a decision reference, and a distinct, eligible, current
+approval bound to that decision when required. Unknown approval applicability, stale or revoked
+evidence, or missing decision context cannot authorize writes. Live Identity evidence,
+concrete assignments, independent operational reviews and public
+price contracts remain separate prerequisites.
 
 ## 2. Ownership and Trust Boundary
 
@@ -117,7 +130,7 @@ meaning rather than be treated as malformed evidence merely because they are wra
 An ordinary programming or non-availability data failure is not automatically unavailable.
 
 An Authorized result must bind the exact context in §5. It is not a reusable credential,
-continuing permission, substitute for live Identity evidence, or approval to change the
+continuing permission, substitute for Live Identity evidence, or approval to change the
 intent. Missing, null or unrecognized decisions cannot grant mutation. No generic boolean,
 Role label, `authenticated()` fallback or previous success substitutes for these outcomes.
 
@@ -245,7 +258,7 @@ there was an actual trustworthy authorization refusal. Authorized never bypasses
 other checks. The exact orchestration result types remain for later Contract/API review;
 this Draft does not collapse them into the four authorization outcomes.
 
-## 12. Future Java Boundary — Illustrative Only
+## 12. Operational Java Boundary — Illustrative Only
 
 A future Pricing consumer port may reside under `pricing/application/port/out/`:
 
@@ -262,13 +275,13 @@ boundary when available. Do not create a placeholder trusted actor record or an 
 implementation to satisfy this illustration. Product evidence must be consumed through
 its exported application Contract, not Product Domain models, tables or Repositories.
 
-No interface, service, authorization decision engine, operational command, audit mechanism,
-HTTP endpoint, migration or dependency is implemented by this document. Existing internal
-Pricing persistence and conditional queries do not become authorized write entry points.
+The isolated implementation uses `BasePriceAuthorizationPort`, `ManageVariantBasePrice` and
+V21. Normal startup exposes only existing internal persistence and conditional observations.
+The operational Java and Identity boundary remains unresolved.
 
 ## 13. Verification Requirements for Future Implementation
 
-These are future expectations, not claims of executed tests:
+These requirements apply to the controlled tests where applicable. Live operational evidence remains pending:
 
 - Independent initialize/replace/withdraw scope, including no implied cross-action grant.
 - All four outcomes, with zero mutation after non-authorization and no disclosure of internals.

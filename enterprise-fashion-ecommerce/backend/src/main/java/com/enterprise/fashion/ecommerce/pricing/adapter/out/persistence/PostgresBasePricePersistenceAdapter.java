@@ -4,7 +4,13 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
 import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePricePersistencePort;
+import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePriceOperationAuditPort;
+import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePriceAuthorizationPort.Action;
+import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePriceAuthorizationPort.Authorized;
+import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePriceAuthorizationPort.Intent;
 import com.enterprise.fashion.ecommerce.pricing.domain.model.Currency;
 import com.enterprise.fashion.ecommerce.pricing.domain.model.Money;
 import com.enterprise.fashion.ecommerce.pricing.domain.model.SelectVariantBasePrice;
@@ -21,7 +27,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * Application owns transactions; this adapter only requires them. No Product table access.
  */
 @Repository
-public class PostgresBasePricePersistenceAdapter implements BasePricePersistencePort {
+public class PostgresBasePricePersistenceAdapter implements BasePricePersistencePort, BasePriceOperationAuditPort {
     private final JdbcClient jdbc;
     public PostgresBasePricePersistenceAdapter(JdbcClient jdbc) { this.jdbc = Objects.requireNonNull(jdbc); }
 
@@ -95,6 +101,69 @@ public class PostgresBasePricePersistenceAdapter implements BasePricePersistence
             throw new IllegalStateException("Inconsistent Pricing observation");
         }
         return result;
+    }
+
+    @Override
+    public void append(Authorized authorization) {
+        transaction(false);
+        if (!authorization.validContext()) {
+            throw new IllegalArgumentException("Current Pricing audit context required");
+        }
+        var intent = authorization.intent();
+        var association = authorization.association();
+        jdbc.sql("""
+                INSERT INTO pricing.base_price_operation_audit
+                (operation_id, product_reference, variant_reference, action, revision, actor, approver,
+                 independent_approval_required, product_lifecycle, product_revision, correlation,
+                 decision_reference, assignment_reference, assurance_reference, approval_reference)
+                VALUES (:operation, :product, :variant, :action, :revision, :actor, :approver,
+                        :independent, :lifecycle, :productRevision, :correlation,
+                        :decision, :assignment, :assurance, :approval)
+                """).param("operation", intent.operation()).param("product", intent.subject().productReference())
+                .param("variant", intent.subject().variantReference()).param("action", intent.action().name())
+                .param("revision", intent.revision()).param("actor", authorization.actor().principal())
+                .param("approver", authorization.approval() == null ? null : authorization.approval().principal())
+                .param("independent", authorization.approval() != null)
+                .param("decision", authorization.decisionReference())
+                .param("assignment", authorization.actor().assignmentReference())
+                .param("assurance", authorization.actor().assuranceReference())
+                .param("approval", authorization.approval() == null ? null : authorization.approval().approvalReference())
+                .param("lifecycle", association.lifecycle().name()).param("productRevision", association.representationRevision())
+                .param("correlation", intent.correlation()).update();
+    }
+
+    @Override
+    public Optional<Intent> find(UUID operation) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Pricing transaction required");
+        }
+        return jdbc.sql("""
+                SELECT a.product_reference, a.variant_reference, a.action, a.correlation,
+                       r.previous_revision, r.amount, r.currency
+                  FROM pricing.base_price_operation_audit a
+                  JOIN pricing.base_price_revision r
+                    ON r.variant_reference = a.variant_reference AND r.revision = a.revision
+                 WHERE a.operation_id = :operation
+                """).param("operation", operation).query((rs, row) -> {
+                    Action action = Action.valueOf(rs.getString("action"));
+                    Money money = action == Action.WITHDRAW ? null :
+                            new Money(rs.getBigDecimal("amount"), new Currency(rs.getString("currency")));
+                    return new Intent(operation, new Subject(rs.getString("product_reference"),
+                            rs.getString("variant_reference")), action, rs.getString("previous_revision"),
+                            money, rs.getString("correlation"));
+                }).optional();
+    }
+
+    @Override
+    public boolean isCurrentAssignment(Intent intent) {
+        transaction(false);
+        var subject = intent.subject();
+        lock(subject, intent.expectedRevision());
+        return jdbc.sql("""
+                SELECT kind = 'ASSIGN' FROM pricing.base_price_revision
+                 WHERE variant_reference = :variant AND revision = :revision
+                """).param("variant", subject.variantReference()).param("revision", intent.expectedRevision())
+                .query(Boolean.class).single();
     }
 
     private void lock(Subject subject, String expected) {
