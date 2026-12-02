@@ -1,6 +1,6 @@
 ---
 title: Inventory Backend Specification
-version: 1.1.1
+version: 1.2.0
 status: Approved
 owner: Backend / Inventory
 last_updated: 2026-12-02
@@ -134,6 +134,17 @@ Competing demand MUST be evaluated against authoritative Inventory state so acce
 ### BINV-REQ-024 — Concurrent Mutation Integrity
 
 Concurrent Stock, reservation, adjustment, movement, release, consumption, or correction operations MUST preserve accepted Inventory state and invariants; conflicts and stale updates MUST be distinguishable and MUST NOT silently overwrite accepted truth.
+
+#### Controlled reservation and Available-to-Sell scope
+
+The [controlled reservation contract](../../contracts/inventory/internal-reservation-and-availability-contract.md)
+specializes BINV-REQ-017–024 and 037–041 for founder-authorized PRODUCT-03E.2.
+Use V22 fixed on-hand Stock, one eligible logical location and coherent active obligations.
+Only Checkout reservation and explicit release are eligible. Controlled policy supplies
+duration and excludes commitments, adjustments, consumption and Safety Stock. Inventory
+orders all effects and availability reads under the exact Stock lock and preserves a
+durable monotonic clock watermark, immutable operation audit and separate reconciliation.
+Customer-facing duration, public endpoints and operational activation remain outside this scope.
 
 ## 6. Adjustment, Movement, and Replenishment Boundaries
 
@@ -469,6 +480,7 @@ BINV selects no warehouse or location topology; reservation duration; backorder 
 
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
+| 1.2.0 | 2026-12-02 | Approved | Synchronized the isolated reservation, expiry, release, reconciliation and availability boundary. |
 | 1.1.1 | 2026-12-02 | Approved | Synchronized with actual founder INV-D01–INV-D14 confirmation dated 2026-12-02. |
 | 1.1.0 | 2026-12-01 | Approved | Synchronized the bounded controlled Stock initialization and observation requirements. |
 | 1.0.0 | 2026-09-17 | Approved | Promoted BINV following approval-readiness validation with Inventory authority, BEB inheritance, BIDN/BCUS/BPRD boundaries, Open Decisions, Acceptance Criteria, and traceability intact. |

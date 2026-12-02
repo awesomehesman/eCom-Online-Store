@@ -94,6 +94,14 @@ class ModuleArchitectureTest {
     }
 
     @Test
+    void reservationsHaveNoProductionCompositionOrPublicEntryPoint() {
+        noClasses().should().dependOnClassesThat().haveSimpleName("ManageStockReservations")
+                .check(PRODUCTION_CLASSES);
+        noClasses().should().dependOnClassesThat().haveSimpleName("PostgresReservationPersistenceAdapter")
+                .check(PRODUCTION_CLASSES);
+    }
+
+    @Test
     void exportedProductEvidenceContractContainsNoDomainPersistenceFrameworkOrPricingTypes() {
         noClasses().that().resideInAPackage(ROOT_PACKAGE + ".product.application.api..")
                 .should().dependOnClassesThat().resideInAnyPackage(

@@ -1,6 +1,6 @@
 ---
 title: DECISIONS
-version: 1.0.121
+version: 1.0.122
 status: Approved
 owner: Architecture
 last_updated: 2026-12-02
@@ -649,7 +649,7 @@ DEC-0013 0.1.0 remains a Proposed, Product-owned decision with `Authoritative: f
 
 DEC-0014 0.1.0 remains a Proposed, Product-owned decision with `Authoritative: false`. Option C is Product-preferred: cancellation may be requested before confirmed Dispatch, including after fulfilment begins, subject to eligibility and safe coordination. After confirmed Dispatch, the preferred policy makes customer-facing cancellation unavailable and routes the customer to the separately governed Return process, without implying Return eligibility or approval. The preference is not Accepted policy; `PRODUCT.md` §24 item 10 remains open, DEC-0013 remains Proposed, and this indexing authorizes no implementation.
 
-DEC-0015 0.1.0 remains a Proposed, Product-owned decision addressing `PRODUCT.md` §24 item 12. Stock Reservation duration and expiry remain unresolved; three policy alternatives are documented but unselected. Inventory retains authoritative reservation lifecycle, expiry, release, consumption and Available-to-Sell effects, while Checkout, Order and Payment retain their separate coordination and domain responsibilities. `PRODUCT.md` §24 item 12 remains open. This indexing authorizes no numerical duration, trigger, Contract change, policy acceptance or implementation.
+DEC-0015 0.2.0 remains Proposed and Product-owned. The three operational policy alternatives remain unselected, and `PRODUCT.md` §24 item 12 remains open. Inventory retains authority over reservation lifecycle and Available-to-Sell. Checkout, Order and Payment retain their separate responsibilities. The founder’s 2026-12-02 confirmation separately authorizes the isolated COM-D01–COM-D10 reservation and Available-to-Sell implementation under the recorded controlled policies and applicable independent review requirements. Operational duration defaults, customer-facing duration, public availability exposure and operational activation remain outside that authority.
 
 DEC-0016 0.1.0 remains a Proposed, Product-owned decision with `Authoritative: false`; `PRODUCT.md` §24 item 11 remains unresolved. Return and Exchange eligibility and Refund policy alternatives remain unselected. Return retains Return lifecycle and assessment authority, Payment retains Refund execution authority, and Order, Shipping/Fulfilment, Inventory and Customer retain their respective authority boundaries. This indexing authorizes no Return Window, Exchange entitlement, Refund amount or method, provider, Contract change, policy acceptance or implementation.
 
@@ -827,6 +827,7 @@ The exception MUST be explicit, time-bound, auditable, and reviewed before expir
 
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
+| 1.0.122 | 2026-12-02 | Approved | Synchronized Proposed DEC-0015 v0.2.0 with the separately authorized controlled reservation and availability scope, preserving unresolved operational policy and applicable independent review. |
 | 1.0.121 | 2026-12-02 | Approved | Synchronized DEC-0045 v1.1.0 with actual founder confirmation dated 2026-12-02 authorizing controlled implementation subject to independent review. |
 | 1.0.120 | 2026-12-01 | Approved | Synchronized Accepted DEC-0045 v1.1.0 with the isolated Stock implementation disposition and retained operational gates. |
 | 1.0.119 | 2026-12-01 | Approved | Synchronized Proposed DEC-0044 v0.3.0 with the controlled Pricing disposition and preserved operational gates. |
