@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import com.enterprise.fashion.ecommerce.product.application.catalogue.ProjectProductCatalogueRepresentation.EligibleProductRepresentation;
 import com.enterprise.fashion.ecommerce.product.application.persistence.ProductPersistenceService;
@@ -13,6 +14,7 @@ import com.enterprise.fashion.ecommerce.product.application.visibility.ProductVi
 import com.enterprise.fashion.ecommerce.product.application.usecase.ProductPublicationOperations.Visibility;
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductMedia;
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductId;
+import com.enterprise.fashion.ecommerce.product.domain.model.ProductVariantId;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.dao.TransientDataAccessResourceException;
@@ -76,18 +78,52 @@ public final class ProductCatalogueQueryService {
             if (product == null) return new NotFound();
             var visibility = finalAuthorization == null ? new Visibility(readiness.assess(product), product.media())
                     : finalAuthorization.apply(List.of(product)).getFirst();
-            return switch (visibility.outcome()) {
-                case VISIBLE -> new Found(project(product, visibility.media()));
-                case NOT_FOUND, NOT_VISIBLE -> new NotVisible();
-                case EVIDENCE_UNCONFIRMED, AUTHORITY_UNAVAILABLE -> new DetailAuthorityUnavailable();
-                case ERROR -> new DetailError();
-            };
+            return authorizedDetail(product, visibility);
         } catch (DataAccessResourceFailureException | TransientDataAccessResourceException
                 | QueryTimeoutException | CannotCreateTransactionException unavailable) {
             return new DetailAuthorityUnavailable();
         } catch (RuntimeException unexpected) {
             return new DetailError();
         }
+    }
+
+    CommercialProductDetail.Result commercialDetail(ProductId id, ProductVariantId variant,
+            Supplier<CommercialProductDetail.Representation> compose) {
+        if (finalAuthorization == null) return new CommercialProductDetail.Result(new NotVisible(), null);
+        try {
+            Product product = products.load(id).orElse(null);
+            if (product == null) return new CommercialProductDetail.Result(new NotFound(), null);
+            Visibility before = finalAuthorization.apply(List.of(product)).getFirst();
+            DetailResult initial = authorizedDetail(product, before);
+            if (!(initial instanceof Found found)) return new CommercialProductDetail.Result(initial, null);
+            if (found.product().variants().stream().noneMatch(candidate -> candidate.variantId().equals(variant.value()))) {
+                return new CommercialProductDetail.Result(new NotVisible(), null);
+            }
+            if (before.epoch() == null) {
+                return new CommercialProductDetail.Result(new DetailAuthorityUnavailable(), null);
+            }
+            var facts = compose.get();
+            Visibility after = finalAuthorization.apply(List.of(product)).getFirst();
+            var decision = authorizedDetail(product, after);
+            if (decision instanceof Found && !before.epoch().equals(after.epoch())) {
+                return new CommercialProductDetail.Result(new NotVisible(), null);
+            }
+            return new CommercialProductDetail.Result(decision, decision instanceof Found ? facts : null);
+        } catch (DataAccessResourceFailureException | TransientDataAccessResourceException
+                | QueryTimeoutException | CannotCreateTransactionException unavailable) {
+            return new CommercialProductDetail.Result(new DetailAuthorityUnavailable(), null);
+        } catch (RuntimeException unexpected) {
+            return new CommercialProductDetail.Result(new DetailError(), null);
+        }
+    }
+
+    private DetailResult authorizedDetail(Product product, Visibility visibility) {
+        return switch (visibility.outcome()) {
+            case VISIBLE -> new Found(project(product, visibility.media()));
+            case NOT_FOUND, NOT_VISIBLE -> new NotVisible();
+            case EVIDENCE_UNCONFIRMED, AUTHORITY_UNAVAILABLE -> new DetailAuthorityUnavailable();
+            case ERROR -> new DetailError();
+        };
     }
 
     public ListingResult list(int size) { return list(size, null); }

@@ -59,10 +59,16 @@ public final class ProductPublicationOperations {
     public enum Mutation { COMMITTED, DENIED, CONFLICT, UNRESOLVED }
     public enum Observation { COMMITTED, ABSENT, INVALIDATED_OR_WITHDRAWN, CONFLICT, UNAVAILABLE }
 
-    public record Visibility(ProductVisibilityReadiness outcome, List<ProductMedia> media) {
+    public record VisibilityEpoch(long generation, long acceptanceEpoch) {}
+
+    public record Visibility(ProductVisibilityReadiness outcome, List<ProductMedia> media, VisibilityEpoch epoch) {
         public Visibility {
             Objects.requireNonNull(outcome);
             media = List.copyOf(media);
+        }
+
+        public Visibility(ProductVisibilityReadiness outcome, List<ProductMedia> media) {
+            this(outcome, media, null);
         }
 
         public Visibility(ProductVisibilityReadiness outcome) {
@@ -246,7 +252,7 @@ public final class ProductPublicationOperations {
         if (eligibleMedia.stream().noneMatch(media -> media.variantId() == null)) {
             return new Visibility(ProductVisibilityReadiness.NOT_VISIBLE);
         }
-        return new Visibility(ProductVisibilityReadiness.VISIBLE, eligibleMedia);
+        return new Visibility(ProductVisibilityReadiness.VISIBLE, eligibleMedia, new VisibilityEpoch(generation, epoch));
     }
 
     private List<ProductMedia> currentMedia(Scope scope, Product product, Snapshot evidence) {

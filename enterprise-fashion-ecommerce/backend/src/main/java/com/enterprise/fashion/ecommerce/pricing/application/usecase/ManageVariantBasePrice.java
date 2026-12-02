@@ -3,6 +3,9 @@ package com.enterprise.fashion.ecommerce.pricing.application.usecase;
 import java.util.Objects;
 import java.util.UUID;
 
+import com.enterprise.fashion.ecommerce.pricing.application.api.ControlledBasePriceObservation;
+import com.enterprise.fashion.ecommerce.pricing.application.api.ControlledBasePriceObservation.Result;
+import com.enterprise.fashion.ecommerce.pricing.application.api.ControlledBasePriceObservation.State;
 import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePriceAuthorizationPort;
 import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePriceAuthorizationPort.Authorized;
 import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePriceAuthorizationPort.Intent;
@@ -27,7 +30,11 @@ public final class ManageVariantBasePrice {
         PRESENT, ABSENT, HISTORICAL, UNPROVEN, INCONSISTENT, CONFLICT, PRODUCT_ABSENT,
         VARIANT_NOT_ASSOCIATED, UNAVAILABLE
     }
-    public record CurrentPrice(PriceState state, VariantBasePriceAssignment price) {}
+    public record CurrentPrice(PriceState state, VariantBasePriceAssignment price, boolean withdrawn) {
+        public CurrentPrice(PriceState state, VariantBasePriceAssignment price) {
+            this(state, price, false);
+        }
+    }
 
     private final ProductVariantEvidence products;
     private final BasePriceAuthorizationPort authority;
@@ -112,6 +119,23 @@ public final class ManageVariantBasePrice {
         }
     }
 
+    public ControlledBasePriceObservation controlledObservation() {
+        return (product, variant) -> {
+            CurrentPrice current = observeCurrent(new Subject(product, variant));
+            State state = switch (current.state()) {
+                case PRESENT -> State.CURRENT;
+                case ABSENT, PRODUCT_ABSENT, VARIANT_NOT_ASSOCIATED -> State.MISSING;
+                case HISTORICAL -> current.withdrawn() ? State.WITHDRAWN : State.HISTORICAL;
+                case UNPROVEN -> State.UNPROVEN;
+                case INCONSISTENT, CONFLICT -> State.INCONSISTENT;
+                case UNAVAILABLE -> State.UNAVAILABLE;
+            };
+            if (state != State.CURRENT) return new Result(state, null, null);
+            var money = current.price().money();
+            return new Result(state, money.amount(), money.currency().code());
+        };
+    }
+
     public CurrentPrice observeCurrent(Subject subject) {
         boundary();
         Objects.requireNonNull(subject);
@@ -125,7 +149,8 @@ public final class ManageVariantBasePrice {
             }
             return reads.execute(status -> switch (new SelectVariantBasePrice().select(subject, prices.load(subject))) {
                 case SelectVariantBasePrice.Missing ignored -> state(PriceState.ABSENT);
-                case SelectVariantBasePrice.Historical ignored -> state(PriceState.HISTORICAL);
+                case SelectVariantBasePrice.Historical history -> new CurrentPrice(PriceState.HISTORICAL, null,
+                        history.states().contains(VariantBasePriceAssignment.State.WITHDRAWN));
                 case SelectVariantBasePrice.Invalid ignored -> state(PriceState.INCONSISTENT);
                 case SelectVariantBasePrice.Conflict ignored -> state(PriceState.CONFLICT);
                 case SelectVariantBasePrice.Selected selected -> proven(subject, selected.assignment());

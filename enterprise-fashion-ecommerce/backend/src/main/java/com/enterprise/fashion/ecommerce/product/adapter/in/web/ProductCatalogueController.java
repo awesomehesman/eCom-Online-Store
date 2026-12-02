@@ -113,7 +113,7 @@ public final class ProductCatalogueController {
                 ? values.getFirst() : UUID.randomUUID().toString();
     }
 
-    private static HttpHeaders headers(String correlation) {
+    static HttpHeaders headers(String correlation) {
         var headers = new HttpHeaders();
         headers.setCacheControl("no-store");
         headers.set("X-Correlation-ID", correlation);

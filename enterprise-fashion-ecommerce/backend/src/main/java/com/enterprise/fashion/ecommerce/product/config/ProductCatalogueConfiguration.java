@@ -49,7 +49,8 @@ public class ProductCatalogueConfiguration {
             }
             String path = uri.substring(request.getContextPath().length());
             String base = "/api/v1/products";
-            return base.equals(path) || (path.startsWith(base + "/")
+            return path.matches("/api/v1/products/[^/]+/variants/[^/]+/commercial-detail")
+                    || base.equals(path) || (path.startsWith(base + "/")
                     && path.length() > base.length() + 1 && path.indexOf('/', base.length() + 1) < 0);
         })
                 .securityContext(context -> context.securityContextRepository(new RequestAttributeSecurityContextRepository()))

@@ -2,6 +2,12 @@ package com.enterprise.fashion.ecommerce.product.adapter.in.web;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import java.util.Map;
@@ -13,6 +19,25 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.imageio.ImageIO;
 
+import com.enterprise.fashion.ecommerce.inventory.adapter.out.persistence.PostgresReservationPersistenceAdapter;
+import com.enterprise.fashion.ecommerce.inventory.adapter.out.persistence.PostgresStockPersistenceAdapter;
+import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationAuthority;
+import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationPolicyPort;
+import com.enterprise.fashion.ecommerce.inventory.application.port.out.StockInitializationAuthority;
+import com.enterprise.fashion.ecommerce.inventory.application.query.ObserveInventoryProductAssociation;
+import com.enterprise.fashion.ecommerce.inventory.application.usecase.InitializeStock;
+import com.enterprise.fashion.ecommerce.inventory.application.usecase.ManageStockReservations;
+import com.enterprise.fashion.ecommerce.inventory.domain.model.InventoryResourceReference;
+import com.enterprise.fashion.ecommerce.inventory.domain.model.Stock;
+import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePriceAuthorizationPort;
+import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePriceOperationAuditPort;
+import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePricePersistencePort;
+import com.enterprise.fashion.ecommerce.pricing.application.usecase.ManageVariantBasePrice;
+import com.enterprise.fashion.ecommerce.pricing.domain.model.Currency;
+import com.enterprise.fashion.ecommerce.pricing.domain.model.Money;
+import com.enterprise.fashion.ecommerce.pricing.domain.model.VariantBasePriceAssignment.Subject;
+import com.enterprise.fashion.ecommerce.product.application.api.ProductVariantEvidence;
+import com.enterprise.fashion.ecommerce.product.application.catalogue.CommercialProductDetail;
 import com.enterprise.fashion.ecommerce.product.adapter.out.publication.JdbcProductPublicationOperationStore;
 import com.enterprise.fashion.ecommerce.product.adapter.out.publication.UnavailableProductPublicationEvidenceAdapter;
 import com.enterprise.fashion.ecommerce.product.application.catalogue.ProductCatalogueQueryService;
@@ -81,6 +106,163 @@ class ControlledProductPublicationIntegrationTest {
     @Autowired private ProductPublicationOperations operations;
     @Autowired private SyntheticAuthority authority;
     @Autowired private AtomicReference<Runnable> beforeAuthorization;
+
+    @Autowired private CommercialFixture commercial;
+
+    @Test
+    void commercialHttpComposesOnlyExactPersistedVariantFacts() throws Exception {
+        var product = fixture("controlled-commercial", false, true);
+        publish(product);
+        var first = product.variants().getFirst().id();
+        var second = product.variants().getLast().id();
+        var firstResource = commercial.stock(product.id(), first);
+        commercial.stock(product.id(), second);
+        commercial.price(product.id(), first, BasePriceAuthorizationPort.Action.INITIALIZE, null, "125.50");
+        commercial.price(product.id(), second, BasePriceAuthorizationPort.Action.INITIALIZE, null, "209.01");
+        var held = commercial.reserve(firstResource);
+        String route = commercialRoute(product.id(), first);
+        var headers = new HttpHeaders();
+        headers.set("X-Correlation-ID", "commercial-detail");
+        var actual = http.exchange(route, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class);
+        assertThat(actual.getStatusCode().value()).isEqualTo(200);
+        assertThat(actual.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(actual.getHeaders().getFirst("X-Correlation-ID")).isEqualTo("commercial-detail");
+        assertThat(actual.getHeaders().getContentType()).isEqualTo(org.springframework.http.MediaType.APPLICATION_JSON);
+        assertThat(actual.getBody()).isEqualTo(json.readTree("""
+                {"productId":"%s","variantId":"%s","basePrice":{"status":"CURRENT","amount":125.50,"currency":"ZAR"},
+                 "availability":"ZERO"}
+                """.formatted(product.id().value(), first.value())));
+        var other = commercialGet(commercialRoute(product.id(), second));
+        assertThat(other.path("basePrice").path("amount").decimalValue()).isEqualByComparingTo("209.01");
+        assertThat(other.path("availability").asText()).isEqualTo("POSITIVE");
+        assertThat(commercial.release(held)).isEqualTo(ManageStockReservations.Mutation.COMMITTED);
+        assertThat(commercialGet(route).path("availability").asText()).isEqualTo("POSITIVE");
+    }
+
+    @Test
+    void commercialHttpPreservesMissingWithdrawnAndUnavailableFacts() throws Exception {
+        var product = fixture("controlled-commercial-states");
+        publish(product);
+        var variant = product.variants().getFirst().id();
+        String route = commercialRoute(product.id(), variant);
+        var missing = commercialGet(route);
+        assertThat(missing.path("basePrice")).isEqualTo(json.readTree("{\"status\":\"NOT_ESTABLISHED\"}"));
+        assertThat(missing.path("availability").asText()).isEqualTo("NOT_ESTABLISHED");
+        var subject = new Subject(product.id().value(), variant.value());
+        commercial.legacyPrices.initialize(subject, "legacy", new Money(new BigDecimal("9.99"), Currency.ZAR));
+        assertThat(commercialGet(route).path("basePrice")).isEqualTo(missing.path("basePrice"));
+        var replaced = commercial.price(product.id(), variant, BasePriceAuthorizationPort.Action.REPLACE,
+                "legacy", "51.50");
+        assertThat(commercialGet(route).path("basePrice").path("amount").decimalValue()).isEqualByComparingTo("51.50");
+        commercial.price(product.id(), variant, BasePriceAuthorizationPort.Action.WITHDRAW, replaced, null);
+        assertThat(commercialGet(route).path("basePrice")).isEqualTo(missing.path("basePrice"));
+
+        var resource = commercial.stock(product.id(), variant);
+        commercial.reserve(resource);
+        try {
+            Instant deadline = CommercialFixture.START.plus(CommercialFixture.HOLD);
+            commercial.time.set(deadline);
+            assertThat(commercialGet(route).path("availability").asText()).isEqualTo("POSITIVE");
+            commercial.time.set(deadline.minusSeconds(1));
+            var inventoryUnavailable = commercialGet(route);
+            assertThat(inventoryUnavailable.path("availability").asText()).isEqualTo("UNAVAILABLE");
+            assertThat(inventoryUnavailable.path("basePrice")).isEqualTo(missing.path("basePrice"));
+            commercial.priceUnavailable.set(true);
+            var both = commercialGet(route);
+            assertThat(both.path("availability").asText()).isEqualTo("UNAVAILABLE");
+            assertThat(both.path("basePrice")).isEqualTo(json.readTree("{\"status\":\"UNAVAILABLE\"}"));
+            commercial.time.set(deadline);
+            var pricingUnavailable = commercialGet(route);
+            assertThat(pricingUnavailable.path("availability").asText()).isEqualTo("POSITIVE");
+            assertThat(pricingUnavailable.path("basePrice")).isEqualTo(both.path("basePrice"));
+            commercial.scope.set(ReservationPolicyPort.Scope.UNKNOWN);
+            assertThat(commercialGet(route).path("availability").asText()).isEqualTo("NOT_ESTABLISHED");
+        } finally {
+            commercial.time.set(CommercialFixture.START);
+            commercial.priceUnavailable.set(false);
+            commercial.scope.set(ReservationPolicyPort.Scope.FIXED_STOCK_RESERVATIONS_ONLY);
+        }
+    }
+
+    @Test
+    void commercialHttpConcealsIneligibleSubjectsAndRejectsMalformedRequests() throws Exception {
+        var product = fixture("controlled-commercial-conceal");
+        var other = fixture("controlled-commercial-other");
+        var variant = product.variants().getFirst().id();
+        String route = commercialRoute(product.id(), variant);
+        assertThat(http.getForEntity(route, JsonNode.class).getStatusCode().value()).isEqualTo(404);
+        publish(product);
+        assertThat(http.getForEntity(commercialRoute(product.id(), other.variants().getFirst().id()), JsonNode.class)
+                .getStatusCode().value()).isEqualTo(404);
+        assertThat(http.getForEntity(commercialRoute(new ProductId("missing-commercial"), variant), JsonNode.class)
+                .getStatusCode().value()).isEqualTo(404);
+        var malformed = http.getForEntity(route.replace(variant.value(), "invalid!"), JsonNode.class);
+        assertThat(malformed.getStatusCode().value()).isEqualTo(400);
+        assertThat(malformed.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(malformed.getHeaders().getContentType()).isEqualTo(org.springframework.http.MediaType.APPLICATION_PROBLEM_JSON);
+        assertThat(http.getForEntity(route + "?location=arbitrary", JsonNode.class).getStatusCode().value()).isEqualTo(400);
+    }
+
+    @Test
+    void commercialHttpWithholdsRepresentationWhenWithdrawalWinsDuringComposition() throws Exception {
+        var product = fixture("controlled-commercial-race");
+        UUID rights = publishWithTrackedRights(product);
+        String route = commercialRoute(product.id(), product.variants().getFirst().id());
+        var composed = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        commercial.beforeInventory.set(() -> {
+            composed.countDown();
+            await(resume);
+        });
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var response = executor.submit(() -> http.getForEntity(route, JsonNode.class));
+            try {
+                await(composed);
+                transaction(transactionManager).executeWithoutResult(status -> insertRightsWithdrawal(rights));
+            } finally {
+                resume.countDown();
+            }
+            assertThat(response.get(10, TimeUnit.SECONDS).getStatusCode().value()).isEqualTo(404);
+        }
+        assertThat(http.getForEntity(route, JsonNode.class).getStatusCode().value()).isEqualTo(404);
+    }
+
+    @Test
+    void commercialHttpCannotMixObservationsAcrossSameRevisionPublicationEpochs() throws Exception {
+        var product = fixture("controlled-commercial-epoch");
+        var accepted = accept(product);
+        var publication = command(product);
+        authority.grant(publication, Action.PUBLISH, accepted.operation());
+        assertThat(operations.publish(publication, accepted.operation())).isEqualTo(Mutation.COMMITTED);
+
+        commercial.beforeInventory.set(() -> {
+            var withdrawal = command(product);
+            authority.grant(withdrawal, Action.WITHDRAW, accepted.operation());
+            assertThat(operations.withdraw(withdrawal, accepted.operation())).isEqualTo(Mutation.COMMITTED);
+            var unpublish = command(product);
+            authority.grant(unpublish, Action.UNPUBLISH, accepted.operation());
+            assertThat(operations.unpublish(unpublish, accepted.operation())).isEqualTo(Mutation.COMMITTED);
+            var renew = command(product);
+            authority.grant(renew, Action.RENEW_EPOCH, accepted.operation());
+            assertThat(operations.renewEpoch(renew, accepted.operation())).isEqualTo(Mutation.COMMITTED);
+            var draft = products.load(product.id()).orElseThrow();
+            assertThat(draft.revision()).isEqualTo(product.revision());
+            publish(draft);
+        });
+        String route = commercialRoute(product.id(), product.variants().getFirst().id());
+        assertThat(http.getForEntity(route, JsonNode.class).getStatusCode().value()).isEqualTo(404);
+        assertThat(commercialGet(route).path("variantId").asText()).isEqualTo(product.variants().getFirst().id().value());
+    }
+
+    private static String commercialRoute(ProductId product, ProductVariantId variant) {
+        return BASE + "/" + product.value() + "/variants/" + variant.value() + "/commercial-detail";
+    }
+
+    private JsonNode commercialGet(String route) {
+        var response = http.getForEntity(route, JsonNode.class);
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        return response.getBody();
+    }
 
     @Test
     void actualHttpShowsOnlyCommittedPublicationAndRechecksWithdrawal() throws Exception {
@@ -1079,8 +1261,12 @@ class ControlledProductPublicationIntegrationTest {
     }
 
     private Product fixture(String prefix, boolean includeVariantImage) throws Exception {
+        return fixture(prefix, includeVariantImage, false);
+    }
+
+    private Product fixture(String prefix, boolean includeVariantImage, boolean multipleVariants) throws Exception {
         var id = new ProductId(prefix + "-" + UUID.randomUUID());
-        var draft = new Product(id, ProductFamily.APPAREL, ProductAttributeStandard.INITIAL, false, true);
+        var draft = new Product(id, ProductFamily.APPAREL, ProductAttributeStandard.INITIAL, multipleVariants, true);
         products.create(draft);
         var output = new ByteArrayOutputStream();
         ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB), "png", output);
@@ -1089,13 +1275,19 @@ class ControlledProductPublicationIntegrationTest {
         var media = new ProductMedia(mediaId, id, null, asset.assetRevision(), "https://media.example/hero.png", "Coat");
         var variant = new ProductVariant(new ProductVariantId("variant-" + UUID.randomUUID()), id,
                 new VariantConfiguration(ProductFamily.APPAREL, ProductAttributeStandard.INITIAL,
-                        false, true, null, new ProductColour("BLACK")), null, null);
+                        multipleVariants, true, multipleVariants ? ProductSize.apparel("M") : null, new ProductColour("BLACK")), null, null);
         List<ProductMedia> images = includeVariantImage
                 ? List.of(media, new ProductMedia("variant-image-" + UUID.randomUUID(), id, variant.id(),
                         asset.assetRevision(), "https://media.example/variant.png", "Variant coat"))
                 : List.of(media);
+        var variants = new java.util.ArrayList<>(List.of(variant));
+        if (multipleVariants) {
+            variants.add(new ProductVariant(new ProductVariantId("variant-" + UUID.randomUUID()), id,
+                    new VariantConfiguration(ProductFamily.APPAREL, ProductAttributeStandard.INITIAL,
+                            true, true, ProductSize.apparel("L"), new ProductColour("BLACK")), null, null));
+        }
         updates.update(new UpdateDraftProduct.Command(id, draft.revision(),
-                new ProductContent("Coat", "A winter coat"), List.of(variant), images));
+                new ProductContent("Coat", "A winter coat"), variants, images));
         Product product = products.load(id).orElseThrow();
         for (var image : images) {
             bindings.bind(new BindProductImageAssociation.Command(id, product.revision(), image.id(), product.revision(),
@@ -1171,8 +1363,111 @@ class ControlledProductPublicationIntegrationTest {
         }
     }
 
+    static final class CommercialFixture {
+        static final Instant START = Instant.parse("2026-01-01T00:00:00Z");
+        static final Duration HOLD = Duration.ofMinutes(3);
+        static final String LOCATION = "commercial-test-location";
+
+        final AtomicReference<Instant> time = new AtomicReference<>(START);
+        final java.util.concurrent.atomic.AtomicBoolean priceUnavailable = new java.util.concurrent.atomic.AtomicBoolean();
+        final AtomicReference<ReservationPolicyPort.Scope> scope =
+                new AtomicReference<>(ReservationPolicyPort.Scope.FIXED_STOCK_RESERVATIONS_ONLY);
+        final AtomicReference<Runnable> beforeInventory = new AtomicReference<>();
+        final ManageVariantBasePrice pricing;
+        final ManageStockReservations inventory;
+        final InitializeStock initializer;
+        final com.enterprise.fashion.ecommerce.pricing.application.persistence.BasePricePersistenceService legacyPrices;
+
+        CommercialFixture(ProductVariantEvidence evidence, ObserveInventoryProductAssociation association,
+                BasePricePersistencePort prices, BasePriceOperationAuditPort audit,
+                com.enterprise.fashion.ecommerce.pricing.application.persistence.BasePricePersistenceService legacyPrices,
+                JdbcClient jdbc, PlatformTransactionManager manager) {
+            this.legacyPrices = legacyPrices;
+            UUID actor = UUID.randomUUID();
+            var reads = transaction(manager);
+            reads.setReadOnly(true);
+            var writes = new TransactionTemplate(manager);
+            pricing = new ManageVariantBasePrice(
+                    (product, variant) -> priceUnavailable.get() ? new ProductVariantEvidence.Unavailable()
+                            : evidence.observe(product, variant),
+                    (intent, exact) -> new BasePriceAuthorizationPort.Authorized(intent, exact,
+                            new BasePriceAuthorizationPort.ActorEvidence(actor, BasePriceAuthorizationPort.Currentness.CURRENT,
+                                    "assignment", "assurance"), "decision",
+                            BasePriceAuthorizationPort.ApprovalRequirement.NOT_REQUIRED, null),
+                    prices, audit, writes, reads);
+            StockInitializationAuthority.Locations locations = reference -> new StockInitializationAuthority.LocationEvidence(
+                    reference, StockInitializationAuthority.LocationStatus.ELIGIBLE, "location");
+            initializer = new InitializeStock(association, locations,
+                    context -> new StockInitializationAuthority.Authorized(context, actor,
+                            StockInitializationAuthority.Currentness.CURRENT, "assignment", "assurance", "decision",
+                            StockInitializationAuthority.ApprovalRequirement.NOT_REQUIRED, null),
+                    new PostgresStockPersistenceAdapter(jdbc), writes, writes);
+            inventory = new ManageStockReservations(association, locations,
+                    resource -> new ReservationPolicyPort.Policy("controlled-policy", LOCATION, scope.get(), HOLD),
+                    context -> new ReservationAuthority.Grant(context, actor, StockInitializationAuthority.Currentness.CURRENT,
+                            "assignment", "assurance", "decision", StockInitializationAuthority.ApprovalRequirement.NOT_REQUIRED,
+                            null), new PostgresReservationPersistenceAdapter(jdbc), new Clock() {
+                        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+                        @Override public Clock withZone(ZoneId zone) { return this; }
+                        @Override public Instant instant() { return time.get(); }
+                    }, writes);
+        }
+
+        Stock.Resource stock(ProductId product, ProductVariantId variant) {
+            var resource = new Stock.Resource(new InventoryResourceReference(product.value(), variant.value()), LOCATION);
+            assertThat(initializer.initialize(new StockInitializationAuthority.Intent(UUID.randomUUID(),
+                    new Stock(resource, 20), "commercial"))).isEqualTo(InitializeStock.Outcome.COMMITTED);
+            return resource;
+        }
+
+        String price(ProductId product, ProductVariantId variant, BasePriceAuthorizationPort.Action action,
+                String preceding, String amount) {
+            var intent = new BasePriceAuthorizationPort.Intent(UUID.randomUUID(), new Subject(product.value(), variant.value()),
+                    action, preceding, amount == null ? null : new Money(new BigDecimal(amount), Currency.ZAR), "commercial");
+            assertThat(pricing.execute(intent)).isEqualTo(ManageVariantBasePrice.Mutation.COMMITTED);
+            return intent.revision();
+        }
+
+        ReservationAuthority.Intent reserve(Stock.Resource resource) {
+            var intent = new ReservationAuthority.Intent(UUID.randomUUID(), ReservationAuthority.Action.RESERVE,
+                    UUID.randomUUID(), resource, "checkout", 20, "commercial");
+            assertThat(inventory.execute(intent)).isEqualTo(ManageStockReservations.Mutation.COMMITTED);
+            return intent;
+        }
+
+        ManageStockReservations.Mutation release(ReservationAuthority.Intent held) {
+            return inventory.execute(new ReservationAuthority.Intent(UUID.randomUUID(), ReservationAuthority.Action.RELEASE,
+                    held.reservation(), held.resource(), held.checkout(), held.quantity(), "commercial"));
+        }
+    }
+
     @TestConfiguration(proxyBeanMethods = false)
     static class ControlledComposition {
+        @Bean CommercialFixture commercialFixture(ProductVariantEvidence evidence,
+                ObserveInventoryProductAssociation association, BasePricePersistencePort prices, BasePriceOperationAuditPort audit,
+                com.enterprise.fashion.ecommerce.pricing.application.persistence.BasePricePersistenceService legacyPrices,
+                JdbcClient jdbc, PlatformTransactionManager manager) {
+            return new CommercialFixture(evidence, association, prices, audit, legacyPrices, jdbc, manager);
+        }
+
+        @Bean CommercialProductDetail commercialDetail(ProductCatalogueQueryService catalogue, CommercialFixture fixture) {
+            var pricing = fixture.pricing.controlledObservation();
+            var inventory = fixture.inventory.controlledObservation(CommercialFixture.LOCATION);
+            return new CommercialProductDetail(catalogue, (product, variant) -> {
+                var price = pricing.observe(product, variant);
+                var state = switch (price.state()) {
+                    case CURRENT -> CommercialProductDetail.PriceState.CURRENT;
+                    case UNAVAILABLE, INCONSISTENT -> CommercialProductDetail.PriceState.UNAVAILABLE;
+                    default -> CommercialProductDetail.PriceState.NOT_ESTABLISHED;
+                };
+                return new CommercialProductDetail.Price(state, price.amount(), price.currency());
+            }, (product, variant) -> {
+                Runnable before = fixture.beforeInventory.getAndSet(null);
+                if (before != null) before.run();
+                return CommercialProductDetail.Availability.valueOf(inventory.observe(product, variant).name());
+            });
+        }
+
         @Bean SyntheticAuthority syntheticAuthority() { return new SyntheticAuthority(); }
 
         @Bean AtomicReference<Runnable> beforeAuthorization() { return new AtomicReference<>(); }

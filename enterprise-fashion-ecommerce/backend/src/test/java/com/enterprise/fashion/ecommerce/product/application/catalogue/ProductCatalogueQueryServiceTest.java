@@ -35,6 +35,28 @@ class ProductCatalogueQueryServiceTest {
             .withRepresentation(new ProductContent("Product", "Catalogue description"), List.of());
 
     @Test
+    void commercialDetailDoesNotConsultOwnersWithoutOrderedProductAuthority() {
+        var commercial = new CommercialProductDetail(queries, (product, variant) -> {
+            throw new AssertionError("Pricing must not run without visibility");
+        }, (product, variant) -> {
+            throw new AssertionError("Inventory must not run without visibility");
+        });
+        var result = commercial.observe(product.id(),
+                new com.enterprise.fashion.ecommerce.product.domain.model.ProductVariantId("variant"));
+        assertThat(result.visibility()).isInstanceOf(ProductCatalogueQueryService.NotVisible.class);
+        assertThat(result.representation()).isNull();
+        verifyNoInteractions(products, readiness);
+    }
+
+    @Test
+    void noncurrentPriceCannotCarryMoneyAndCurrentPriceCannotChangeCurrency() {
+        assertThatIllegalArgumentException().isThrownBy(() -> new CommercialProductDetail.Price(
+                CommercialProductDetail.PriceState.UNAVAILABLE, java.math.BigDecimal.ZERO, "ZAR"));
+        assertThatIllegalArgumentException().isThrownBy(() -> new CommercialProductDetail.Price(
+                CommercialProductDetail.PriceState.CURRENT, java.math.BigDecimal.ONE, "USD"));
+    }
+
+    @Test
     void confirmedEmptyCandidateSetReturnsAContractPageWithoutInventingVisibility() {
         when(products.pageCatalogueCandidates(20, null))
                 .thenReturn(new ProductCatalogueCandidatePage(List.of(), 20, null));

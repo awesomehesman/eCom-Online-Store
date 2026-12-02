@@ -66,6 +66,17 @@ class ProductCatalogueHttpIntegrationTest {
     @Autowired private JdbcIndexedSessionRepository sessions;
     @MockitoSpyBean private ProductPersistenceService products;
 
+    @Test
+    void normalStartupConcealsCommercialRouteWithNoStoreAndNoSession() throws Exception {
+        fixture("commercial-disabled", "PUBLISHED");
+        var response = http.perform(get("/api/v1/products/commercial-disabled/variants/variant/commercial-detail")
+                .header("X-Correlation-ID", "commercial-disabled")).andReturn();
+        problem(response, 404);
+        assertThat(response.getResponse().getHeader("X-Correlation-ID")).isEqualTo("commercial-disabled");
+        assertThat(response.getResponse().getHeaders("Set-Cookie")).isEmpty();
+        assertThat(response.getRequest().getSession(false)).isNull();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"DRAFT", "ABSENT"})
     void changedCandidateSnapshotCannotFabricateEmptySuccess(String replacementState) throws Exception {
