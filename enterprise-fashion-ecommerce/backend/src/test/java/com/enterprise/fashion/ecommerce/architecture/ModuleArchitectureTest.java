@@ -102,6 +102,17 @@ class ModuleArchitectureTest {
     }
 
     @Test
+    void commercialProductDetailHasNoPricingOrInventoryInternalsOrNormalStartupWiring() {
+        noClasses().that().resideInAPackage(ROOT_PACKAGE + ".product..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        ROOT_PACKAGE + ".pricing..", ROOT_PACKAGE + ".inventory..")
+                .check(PRODUCTION_CLASSES);
+        noClasses().that().resideInAPackage(ROOT_PACKAGE + "..config..")
+                .should().dependOnClassesThat().haveSimpleName("CommercialProductDetail")
+                .check(PRODUCTION_CLASSES);
+    }
+
+    @Test
     void exportedProductEvidenceContractContainsNoDomainPersistenceFrameworkOrPricingTypes() {
         noClasses().that().resideInAPackage(ROOT_PACKAGE + ".product.application.api..")
                 .should().dependOnClassesThat().resideInAnyPackage(

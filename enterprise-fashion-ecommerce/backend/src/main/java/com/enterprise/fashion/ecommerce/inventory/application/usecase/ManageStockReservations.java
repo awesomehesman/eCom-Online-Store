@@ -6,6 +6,8 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 
+import com.enterprise.fashion.ecommerce.inventory.application.api.ControlledAvailabilityObservation;
+import com.enterprise.fashion.ecommerce.inventory.application.api.ControlledAvailabilityObservation.State;
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationAuthority;
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationAuthority.*;
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationPersistencePort;
@@ -15,6 +17,7 @@ import com.enterprise.fashion.ecommerce.inventory.application.port.out.StockInit
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.StockInitializationAuthority.LocationEvidence;
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.StockInitializationAuthority.LocationStatus;
 import com.enterprise.fashion.ecommerce.inventory.application.query.ObserveInventoryProductAssociation;
+import com.enterprise.fashion.ecommerce.inventory.domain.model.InventoryResourceReference;
 import com.enterprise.fashion.ecommerce.inventory.domain.model.Stock.Resource;
 import com.enterprise.fashion.ecommerce.inventory.domain.model.StockReservation;
 import com.enterprise.fashion.ecommerce.product.application.api.ProductVariantEvidence;
@@ -109,6 +112,17 @@ public final class ManageStockReservations {
         } catch (IllegalArgumentException | IllegalStateException invalid) {
             return Mutation.INVALID;
         }
+    }
+
+    public ControlledAvailabilityObservation controlledObservation(String qualifiedLocation) {
+        Objects.requireNonNull(qualifiedLocation);
+        return (product, variant) -> switch (available(
+                new Resource(new InventoryResourceReference(product, variant), qualifiedLocation)).status()) {
+            case POSITIVE -> State.POSITIVE;
+            case ZERO -> State.ZERO;
+            case UNAVAILABLE, INCONSISTENT -> State.UNAVAILABLE;
+            default -> State.NOT_ESTABLISHED;
+        };
     }
 
     public AvailableStock available(Resource resource) {

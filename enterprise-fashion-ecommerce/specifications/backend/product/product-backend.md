@@ -1,9 +1,9 @@
 ---
 title: Product Catalogue Backend Specification
-version: 1.1.0
+version: 1.2.0
 status: Approved
 owner: Backend / Product
-last_updated: 2026-11-30
+last_updated: 2026-12-02
 authoritative: false
 scope: BPRD
 ---
@@ -190,6 +190,16 @@ Unpublication, archival, and any governed deletion MUST preserve authorization, 
 ### BPRD-REQ-026 — Historical Product Integrity
 
 Product and Product Variant lifecycle, content, Attribute, association, and Product Media changes MUST preserve intelligible historical references and MUST NOT rewrite confirmed Order snapshots, Payment evidence, Shipment history, Audit Records, or another Domain's retained truth.
+
+### Controlled commercial detail
+
+The [controlled commercial Product detail contract](../../contracts/product/controlled-commercial-product-detail-contract.md)
+defines isolated, exact-Variant composition through Pricing and Inventory observation
+boundaries. Product MUST authorize visibility before and after owner observations,
+checking the same revision, publication generation and acceptance epoch. Normal
+startup MUST conceal the separate route. The existing Product list and detail
+contracts remain unchanged. The composition conveys no purchase or operational
+authority, and each observation retains its own owner-local consistency boundary.
 
 ## 6. Product Content and Product Media
 
@@ -513,6 +523,7 @@ BPRD does not establish Category or Search and Discovery backend placement and d
 | 0.1.0 | 2026-09-17 | Draft | Initial Product Catalogue Backend Specification established under Accepted ADR-0004 with Product-only decomposition, complete BEB applicability, bounded BIDN and BCUS consumption, and preserved Category and Search and Discovery authority. |
 | 1.0.0 | 2026-09-17 | Approved | Approved BPRD after approval-readiness review and correction while preserving Product-only decomposition, complete BEB inheritance and applicability, bounded BIDN and BCUS consumption, Domain authority boundaries, and all unresolved Open Decisions. |
 | 1.1.0 | 2026-11-30 | Approved | Synchronized BPRD-REQ-021–023 with the founder-confirmed isolated Product evidence requirements and acceptance conditions. Preserved governing publication provenance, production denial and separate operational gates. |
+| 1.2.0 | 2026-12-02 | Approved | Recorded the bounded controlled commercial detail composition and retained operational exposure gates. |
 
 ## 20. Final Validation
 

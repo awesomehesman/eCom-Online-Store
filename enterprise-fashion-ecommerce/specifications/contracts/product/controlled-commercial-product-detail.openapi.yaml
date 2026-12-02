@@ -1,0 +1,97 @@
+openapi: 3.1.0
+info:
+  title: Controlled Commercial Product Detail
+  version: 0.1.0
+  description: Isolated acceptance only. Normal application composition conceals the resource.
+paths:
+  /api/v1/products/{productId}/variants/{variantId}/commercial-detail:
+    get:
+      operationId: observeControlledCommercialProductDetail
+      security: []
+      description: Both exact path identifiers are required. Query parameters are unsupported.
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/Identifier' }
+        - name: variantId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/Identifier' }
+        - name: X-Correlation-ID
+          in: header
+          schema: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' }
+          description: A single valid value is echoed. Otherwise the server generates a value.
+      responses:
+        '200':
+          description: Currently authorized Product and Variant with independent commercial observations.
+          headers: &responseHeaders
+            Cache-Control: { schema: { const: no-store } }
+            X-Correlation-ID: { schema: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommercialDetail' }
+              example:
+                productId: coat
+                variantId: coat-m
+                basePrice: { status: CURRENT, amount: 125.50, currency: ZAR }
+                availability: POSITIVE
+        '400':
+          description: Invalid identifier or unsupported query parameter in the controlled composition.
+          headers: *responseHeaders
+          content: &problemContent
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '404':
+          description: Concealed Product or Variant, or controlled composition disabled.
+          headers: *responseHeaders
+          content: *problemContent
+        '503':
+          description: Product visibility could not be confirmed.
+          headers: *responseHeaders
+          content: *problemContent
+        '500':
+          description: Unexpected internal failure with no protected detail.
+          headers: *responseHeaders
+          content: *problemContent
+components:
+  schemas:
+    Identifier:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,128}$'
+    CommercialDetail:
+      type: object
+      additionalProperties: false
+      required: [productId, variantId, basePrice, availability]
+      properties:
+        productId: { $ref: '#/components/schemas/Identifier' }
+        variantId: { $ref: '#/components/schemas/Identifier' }
+        basePrice:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [status, amount, currency]
+              properties:
+                status: { const: CURRENT }
+                amount:
+                  type: number
+                  exclusiveMinimum: 0
+                  description: Exact Pricing Base Price decimal with no implicit rounding or tax.
+                currency: { const: ZAR }
+            - type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status: { enum: [NOT_ESTABLISHED, UNAVAILABLE] }
+        availability:
+          type: string
+          enum: [POSITIVE, ZERO, NOT_ESTABLISHED, UNAVAILABLE]
+    Problem:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, correlationId]
+      properties:
+        type: { const: 'about:blank' }
+        title: { type: string }
+        status: { enum: [400, 404, 500, 503] }
+        correlationId: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' }
