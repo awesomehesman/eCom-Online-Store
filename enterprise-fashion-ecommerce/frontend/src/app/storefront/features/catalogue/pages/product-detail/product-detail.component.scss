@@ -8,3 +8,18 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
   gap: 1rem;
 }
+
+.commercial {
+  margin-block: 1rem;
+}
+
+.commercial dt {
+  font-weight: 600;
+}
+.commercial dd {
+  margin-inline-start: 0;
+  margin-block-end: 0.5rem;
+}
+.commercial-retry-idle:not(:focus) {
+  display: none;
+}

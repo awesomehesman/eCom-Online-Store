@@ -627,8 +627,8 @@ integration or complete WCAG conformance.
 
 ## Catalogue and Product detail integration
 
-This entry records the current implementation. Earlier entries describe
-historical checkpoints.
+This entry records the Catalogue and descriptive Product detail baseline. The
+controlled commercial demonstration is documented below.
 
 The storefront requests anonymous Catalogue pages from `GET /api/v1/products`
 with bounded cursor continuation. Each entry links to `/products/:productId`.
@@ -661,3 +661,89 @@ production publication remain unverified.
 Java 21 strict offline `clean check` passed 843 unit and architecture cases
 and 347 integration cases, including 35 Catalogue HTTP cases. There were no
 test failures, errors, or skips.
+
+## Controlled commercial storefront demonstration
+
+PRODUCT-03F adds a controlled Product Evaluation path under the existing
+[COM-D01–COM-D10 founder disposition](../specifications/decisions/DEC-0015-stock-reservation-duration-policy.md).
+The Product detail page uses its existing eligible Variant selection to request
+the exact [commercial detail representation](../specifications/contracts/product/controlled-commercial-product-detail-contract.md).
+Product and Variant media retain their existing associations. A switch clears the
+old commercial view immediately. RxJS cancels superseded requests and the
+component rejects observations that do not belong to its current request
+generation. A concealed result clears the selection and revalidates Product
+visibility. Retry is explicit. Nothing is cached in browser storage.
+
+The read-only client checks closed JSON shapes, exact identifiers, status
+vocabularies, headers, and positive ZAR decimal tokens. It retains those tokens
+as strings and formats their digits directly in South African notation. It
+rejects a body over 4,096 characters or a decimal exceeding the bounded
+128-digit input, integer or fractional representation. The backend wire
+contract permits greater precision. Unsupported responses are withheld rather
+than rounded. A current amount is labeled Base Price. Inventory states remain
+independent from Pricing and uncertainty carries no quantity or out-of-stock
+claim. The accessible status region announces loading and outcomes. The Retry
+control keeps keyboard focus through retries.
+
+### Start and stop
+
+Prerequisites are the existing frontend dependencies, Node and npm from the
+frontend toolchain, Java 21, cached strictly verified Gradle dependencies and
+wrapper, local Docker with the admitted `postgres:18` image, OpenSSL, and
+Chrome. From `enterprise-fashion-ecommerce/frontend` on macOS:
+
+```sh
+export JAVA_HOME="$(/usr/libexec/java_home -v 21)"
+export PATH="$JAVA_HOME/bin:$PATH"
+node scripts/commercial-demo.mjs
+```
+
+The runner starts a fresh disposable PostgreSQL container, the Spring Boot
+test-runtime composition, and the built Angular storefront on loopback.
+It prints the HTTPS storefront URL, backend HTTP URL and the generated
+certificate's public-key pin. Ports change between runs. In another terminal,
+use the printed **URL** and **pin** in a disposable Chrome profile:
+
+```sh
+demo_profile="$(mktemp -d)"
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --user-data-dir="$demo_profile" \
+  --ignore-certificate-errors-spki-list="<printed pin>" "<printed storefront URL>"
+```
+
+Choose **Harbour Wool Coat**, then Medium for **R 1 250,50 / In stock**, Large
+for **R 1 399,25 / Out of stock**, or Extra Large for temporary unavailability.
+**Dune Woven Scarf** demonstrates unconfirmed Base Price and availability.
+Refreshing and reselecting loads the persisted observations during that run.
+
+Press Ctrl+C in the runner terminal. The runner signals its own test worker,
+closes its servers, and removes its generated certificate and media directory.
+Testcontainers removes its disposable PostgreSQL container. Data starts fresh on
+the next launch. After closing the disposable Chrome instance, remove only the
+profile directory created with `mktemp`. No existing database or user profile
+is used or cleaned up by the runner.
+
+### Verification and scope
+
+From the same directory, run the real isolated browser journey:
+
+```sh
+CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  node scripts/commercial-demo.mjs --verify
+```
+
+The real browser run exercises persisted withdrawal and a separate DevTools-blocked
+transport failure followed by retry against the real endpoint. The browser suite
+separately runs synthetic failure and retry scenarios with
+`node scripts/verify-accessibility.mjs` after the Angular build. Headless
+Chrome verifies native keyboard focus and Retry activation. Variant changes
+are dispatched through the native selector because the macOS select popup is
+outside the DevTools page surface. Screen-reader operation remains unverified.
+
+The fixture generates original apparel illustrations and sends those same bytes
+through Product image ingestion. Product publication, current Pricing and
+Inventory effects are created through the existing controlled producers.
+Synthetic evidence and collaborators run only on the backend test classpath.
+Operational visibility, public exposure, tax and payable-price policy, and
+applicable independent review remain gated. The demo does not establish a hold,
+purchase eligibility, or operational activation.

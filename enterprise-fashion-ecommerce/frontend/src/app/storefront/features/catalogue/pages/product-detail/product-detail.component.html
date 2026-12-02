@@ -1,6 +1,6 @@
 <a routerLink="/">Back to Catalogue</a>
 <h1 #heading tabindex="-1">{{ product()?.name ?? 'Product details' }}</h1>
-<p role="status" aria-atomic="true">
+<p [attr.role]="selectedVariantId() ? null : 'status'" aria-atomic="true">
   @switch (state().kind) {
     @case ('loading') { Loading Product details… }
     @case ('not-found') { Product not found. }
@@ -25,6 +25,42 @@
       }
     </select>
   }
+  <section aria-labelledby="commercial-heading" class="commercial">
+    <h2 id="commercial-heading">Controlled commercial details</h2>
+    @if (!selectedVariantId()) { <p>Choose an eligible variant to view commercial details.</p> }
+    <div role="status" aria-atomic="true">
+      @let observed = commercialState();
+      @switch (observed.kind) {
+        @case ('loading') { <p>Loading commercial details…</p> }
+        @case ('error') { <p>Commercial details could not be verified.</p> }
+        @case ('unavailable') { <p>Commercial details are temporarily unavailable.</p> }
+        @case ('commercial') {
+          <dl>
+            <dt>Base Price</dt>
+            <dd>
+              @switch (observed.detail.basePrice.status) {
+                @case ('CURRENT') { {{ formatBasePrice(observed.detail.basePrice.amount) }} }
+                @case ('NOT_ESTABLISHED') { Base Price not confirmed }
+                @case ('UNAVAILABLE') { Base Price temporarily unavailable }
+              }
+            </dd>
+            <dt>Availability</dt>
+            <dd>
+              @switch (observed.detail.availability) {
+                @case ('POSITIVE') { In stock }
+                @case ('ZERO') { Out of stock }
+                @case ('NOT_ESTABLISHED') { Availability not confirmed }
+                @case ('UNAVAILABLE') { Availability temporarily unavailable }
+              }
+            </dd>
+          </dl>
+        }
+      }
+    </div>
+    <button type="button"
+      [class.commercial-retry-idle]="!canRetryCommercial()"
+      [attr.aria-disabled]="!canRetryCommercial()" (click)="retryCommercial()">Retry commercial details</button>
+  </section>
   <div class="media">
     @for (image of media(); track image.mediaId) {
       <app-product-summary-image [media]="image" />

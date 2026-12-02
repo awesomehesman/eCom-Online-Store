@@ -52,6 +52,37 @@ describe('Catalogue API client', () => {
     expect(found).toEqual({ kind: 'error', failure: 'network' });
   });
 
+  it('requests an exact commercial subject and preserves decimal tokens beyond Number precision', () => {
+    let found: unknown;
+    client.loadCommercial('shirt', 'large').subscribe(value => found = value);
+    const request = http.expectOne('/api/v1/products/shirt/variants/large/commercial-detail');
+    expect(request.request.method).toBe('GET');
+    expect(request.request.responseType).toBe('text');
+    expect(request.request.params.keys()).toEqual([]);
+    request.flush('{"productId":"shirt","variantId":"large","basePrice":{"status":"CURRENT","amount":9007199254740993.123456789,"currency":"ZAR"},"availability":"ZERO"}',
+      { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Correlation-ID': 'test' } });
+    expect(found).toEqual({ kind: 'commercial', detail: { productId: 'shirt', variantId: 'large',
+      basePrice: { status: 'CURRENT', amount: '9007199254740993.123456789', currency: 'ZAR' }, availability: 'ZERO' } });
+  });
+
+  it('distinguishes a governed concealment from malformed problems and transport failures', () => {
+    let found: unknown;
+    const url = '/api/v1/products/shirt/variants/large/commercial-detail';
+    const headers = {'Content-Type': 'application/problem+json', 'Cache-Control': 'no-store', 'X-Correlation-ID': 'test'};
+    client.loadCommercial('shirt', 'large').subscribe(value => found = value);
+    http.expectOne(url).flush('{"type":"about:blank","title":"Not Found","status":404,"correlationId":"test"}',
+      { status: 404, statusText: 'Not Found', headers });
+    expect(found).toEqual({kind: 'concealed'});
+    client.loadCommercial('shirt', 'large').subscribe(value => found = value);
+    http.expectOne(url).flush('{}', { status: 404, statusText: 'Not Found', headers });
+    expect(found).toEqual({kind: 'error', failure: 'invalid-response'});
+    client.loadCommercial('shirt', 'large').subscribe(value => found = value);
+    http.expectOne(url).error(new ProgressEvent('error'));
+    expect(found).toEqual({kind: 'error', failure: 'network'});
+    client.loadCommercial('shirt/other', 'large').subscribe(value => found = value);
+    expect(found).toEqual({kind: 'error', failure: 'invalid-response'});
+  });
+
   function flush(body: unknown, status = 200, headers: Record<string, string> = {
     'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Correlation-ID': 'test',
   }): void {
