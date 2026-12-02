@@ -2,6 +2,7 @@ import { HttpClient, HttpErrorResponse, HttpHeaders, HttpResponse } from '@angul
 import { Injectable, inject } from '@angular/core';
 import { Observable, catchError, map, of } from 'rxjs';
 
+import { CommercialDetail, validateCommercialDetail } from './commercial-contract';
 import { CatalogueProduct, ValidatedCataloguePage, validateCataloguePage, validateCatalogueProduct } from './catalogue-contract';
 
 export type CatalogueFailure = 'network' | 'server' | 'invalid-response';
@@ -14,6 +15,11 @@ const correlation = /^[A-Za-z0-9._-]{1,128}$/;
 export type ProductObservation =
   | { readonly kind: 'product'; readonly product: CatalogueProduct }
   | { readonly kind: 'not-found' | 'unavailable' }
+  | { readonly kind: 'error'; readonly failure: CatalogueFailure };
+
+export type CommercialObservation =
+  | { readonly kind: 'commercial'; readonly detail: CommercialDetail }
+  | { readonly kind: 'concealed' | 'unavailable' }
   | { readonly kind: 'error'; readonly failure: CatalogueFailure };
 
 function validHeaders(headers: HttpHeaders): boolean {
@@ -64,6 +70,40 @@ export class CatalogueApiClient {
           }
           if (failure.status === 0) return of({ kind: 'error', failure: 'network' });
           if (failure.status === 200) return of({ kind: 'error', failure: 'invalid-response' });
+        }
+        return of({ kind: 'error', failure: 'server' });
+      }),
+    );
+  }
+
+  loadCommercial(productId: string, variantId: string): Observable<CommercialObservation> {
+    if (![productId, variantId].every(id => /^[A-Za-z0-9_-]{1,128}$/.test(id) && !/\s/.test(id))) {
+      return of({ kind: 'error', failure: 'invalid-response' });
+    }
+    const endpoint = `/api/v1/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}/commercial-detail`;
+    return this.http.get(endpoint, {
+      observe: 'response', responseType: 'text', headers: { Accept: 'application/json', 'Cache-Control': 'no-store' },
+    }).pipe(
+      map((response): CommercialObservation => {
+        const detail = response.status === 200 && validHeaders(response.headers)
+          ? validateCommercialDetail(response.body, productId, variantId) : null;
+        return detail ? { kind: 'commercial', detail } : { kind: 'error', failure: 'invalid-response' };
+      }),
+      catchError((failure: unknown): Observable<CommercialObservation> => {
+        if (!(failure instanceof HttpErrorResponse)) return of({ kind: 'error', failure: 'server' });
+        if (failure.status === 0) return of({ kind: 'error', failure: 'network' });
+        if (failure.status === 404 || failure.status === 503) {
+          const absent = failure.status === 404;
+          let problem: unknown;
+          try {
+            if (typeof failure.error === 'string' && failure.error.length <= 4096) problem = JSON.parse(failure.error);
+          } catch {
+            return of({ kind: 'error', failure: 'invalid-response' });
+          }
+          const parsed = new HttpErrorResponse({ error: problem, headers: failure.headers });
+          return of(validProblem(parsed, failure.status, absent ? 'Not Found' : 'Service Unavailable')
+            ? { kind: absent ? 'concealed' : 'unavailable' }
+            : { kind: 'error', failure: 'invalid-response' });
         }
         return of({ kind: 'error', failure: 'server' });
       }),

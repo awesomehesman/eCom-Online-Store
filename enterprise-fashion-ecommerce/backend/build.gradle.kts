@@ -45,7 +45,7 @@ tasks.withType<Test>().configureEach {
 
 tasks.named<Test>("test") {
     useJUnitPlatform {
-        excludeTags("integration")
+        excludeTags("integration", "commercial-demo")
     }
 }
 
@@ -56,12 +56,21 @@ val integrationTest by tasks.registering(Test::class) {
     classpath = sourceSets["test"].runtimeClasspath
     useJUnitPlatform {
         includeTags("integration")
+        excludeTags("commercial-demo")
     }
     shouldRunAfter(tasks.named("test"))
     reports {
         junitXml.outputLocation = layout.buildDirectory.dir("test-results/integrationTest")
         html.outputLocation = layout.buildDirectory.dir("reports/tests/integrationTest")
     }
+}
+
+tasks.register<Test>("commercialDemo") {
+    description = "Runs the explicitly isolated local commercial storefront fixture."
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    useJUnitPlatform { includeTags("commercial-demo") }
+    outputs.upToDateWhen { false }
 }
 
 tasks.named("check") {

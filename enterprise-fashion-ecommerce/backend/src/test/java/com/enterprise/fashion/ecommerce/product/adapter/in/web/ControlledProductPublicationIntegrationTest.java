@@ -2,6 +2,10 @@ package com.enterprise.fashion.ecommerce.product.adapter.in.web;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.awt.Color;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -59,6 +63,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import com.github.dockerjava.api.model.PortBinding;
+import com.github.dockerjava.api.model.ExposedPort;
+import com.github.dockerjava.api.model.Ports;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
@@ -82,11 +90,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @Tag("integration")
 @Testcontainers
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "product.catalogue.cursor-secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+        properties = {"product.catalogue.cursor-secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "server.address=127.0.0.1"})
 class ControlledProductPublicationIntegrationTest {
     @Container
     @ServiceConnection
-    static final PostgreSQLContainer<?> POSTGRESQL = new PostgreSQLContainer<>("postgres:18");
+    static final PostgreSQLContainer<?> POSTGRESQL = new PostgreSQLContainer<>("postgres:18")
+            .withCreateContainerCmdModifier(command -> command.getHostConfig()
+                    .withPortBindings(new PortBinding(Ports.Binding.bindIp("127.0.0.1"), new ExposedPort(5432))));
 
     private static final Source CONTENT = new Source("controlled-product", "product-content-checklist", "1.0");
     private static final Source RIGHTS = new Source("controlled-rights", "usage-rights", "1");
@@ -108,6 +119,125 @@ class ControlledProductPublicationIntegrationTest {
     @Autowired private AtomicReference<Runnable> beforeAuthorization;
 
     @Autowired private CommercialFixture commercial;
+
+    @LocalServerPort private int backendPort;
+
+    @Test
+    @Tag("commercial-demo")
+    void serveIsolatedCommercialDemo() throws Exception {
+        String directory = System.getenv("COMMERCIAL_DEMO_STATE");
+        String storefrontPort = System.getenv("COMMERCIAL_DEMO_PORT");
+        assertThat(directory).isNotBlank();
+        assertThat(storefrontPort).matches("[0-9]{4,5}");
+        var state = Path.of(directory);
+        assertThat(Files.isDirectory(state)).isTrue();
+        assertThat(POSTGRESQL.getHost()).isIn("localhost", "127.0.0.1");
+        var mappings = POSTGRESQL.getContainerInfo().getNetworkSettings().getPorts().getBindings()
+                .get(new ExposedPort(5432));
+        assertThat(mappings).isNotEmpty().allSatisfy(binding -> assertThat(binding.getHostIp()).isEqualTo("127.0.0.1"));
+
+        var coat = demoProduct(state, storefrontPort, "demo-coat", "Harbour Wool Coat", true);
+        var scarf = demoProduct(state, storefrontPort, "demo-scarf", "Dune Woven Scarf", false);
+        publish(coat);
+        var scarfAcceptance = accept(scarf);
+        var scarfPublication = command(scarf);
+        authority.grant(scarfPublication, Action.PUBLISH, scarfAcceptance.operation());
+        assertThat(operations.publish(scarfPublication, scarfAcceptance.operation())).isEqualTo(Mutation.COMMITTED);
+        var medium = new ProductVariantId("demo-coat-m");
+        var large = new ProductVariantId("demo-coat-l");
+        commercial.price(coat.id(), medium, BasePriceAuthorizationPort.Action.INITIALIZE, null, "1250.50");
+        commercial.price(coat.id(), large, BasePriceAuthorizationPort.Action.INITIALIZE, null, "1399.25");
+        commercial.stock(coat.id(), medium);
+        commercial.reserve(commercial.stock(coat.id(), large));
+        var extraLarge = new ProductVariantId("demo-coat-xl");
+        var extraLargeStock = commercial.stock(coat.id(), extraLarge);
+        commercial.time.set(CommercialFixture.START.plusSeconds(1));
+        assertThat(commercial.inventory.available(extraLargeStock).quantity()).isEqualTo(20L);
+        commercial.time.set(CommercialFixture.START);
+        commercial.unavailableDemoVariant.set(extraLarge.value());
+        var temporarilyUnavailable = commercialGet(commercialRoute(coat.id(), extraLarge));
+        assertThat(temporarilyUnavailable.path("availability").asText()).isEqualTo("UNAVAILABLE");
+        assertThat(temporarilyUnavailable.path("basePrice").path("status").asText()).isEqualTo("UNAVAILABLE");
+        assertThat(commercialGet(commercialRoute(coat.id(), large)).path("availability").asText()).isEqualTo("ZERO");
+        assertThat(commercialGet(commercialRoute(coat.id(), medium)).path("availability").asText()).isEqualTo("POSITIVE");
+        assertThat(commercialGet(commercialRoute(scarf.id(), scarf.variants().getFirst().id()))
+                .path("availability").asText()).isEqualTo("NOT_ESTABLISHED");
+        Files.writeString(state.resolve("backend.tmp"), Integer.toString(backendPort));
+        Files.move(state.resolve("backend.tmp"), state.resolve("backend-port"), StandardCopyOption.ATOMIC_MOVE);
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(60);
+        while (!Files.exists(state.resolve("stop")) && System.nanoTime() < deadline) {
+            if (Files.deleteIfExists(state.resolve("withdraw-demo-scarf"))) {
+                var withdrawal = command(scarf);
+                authority.grant(withdrawal, Action.WITHDRAW, scarfAcceptance.operation());
+                assertThat(operations.withdraw(withdrawal, scarfAcceptance.operation())).isEqualTo(Mutation.COMMITTED);
+                Files.writeString(state.resolve("scarf-withdrawn"), "");
+            }
+            Thread.sleep(250);
+        }
+    }
+
+    private Product demoProduct(Path state, String port, String identifier, String name, boolean coat) throws Exception {
+        var id = new ProductId(identifier);
+        var draft = new Product(id, ProductFamily.APPAREL, ProductAttributeStandard.INITIAL, coat, true);
+        products.create(draft);
+        var first = new ProductVariantId(identifier + (coat ? "-m" : "-one"));
+        var second = new ProductVariantId(identifier + "-l");
+        var variants = new java.util.ArrayList<ProductVariant>();
+        variants.add(new ProductVariant(first, id, new VariantConfiguration(ProductFamily.APPAREL,
+                ProductAttributeStandard.INITIAL, coat, true, coat ? ProductSize.apparel("M") : null,
+                new ProductColour("BLACK")), null, null));
+        if (coat) variants.add(new ProductVariant(second, id, new VariantConfiguration(ProductFamily.APPAREL,
+                ProductAttributeStandard.INITIAL, true, true, ProductSize.apparel("L"), new ProductColour("BLACK")), null, null));
+
+        if (coat) variants.add(new ProductVariant(new ProductVariantId(identifier + "-xl"), id,
+                new VariantConfiguration(ProductFamily.APPAREL, ProductAttributeStandard.INITIAL, true, true,
+                        ProductSize.apparel("XL"), new ProductColour("BLACK")), null, null));
+
+        var assets = new java.util.ArrayList<com.enterprise.fashion.ecommerce.product.application.media.QuarantinedProductImageAsset>();
+        var images = new java.util.ArrayList<ProductMedia>();
+        var subjects = new java.util.ArrayList<MediaSubject>();
+        for (int index = 0; index < (coat ? 3 : 1); index++) {
+            String mediaId = identifier + "-art-" + index;
+            var variant = switch (index) { case 1 -> first; case 2 -> second; default -> null; };
+            var art = new BufferedImage(220, 260, BufferedImage.TYPE_INT_RGB);
+            var canvas = art.createGraphics();
+            try {
+                canvas.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+                canvas.setColor(new Color(237, 228, 217));
+                canvas.fillRect(0, 0, 220, 260);
+                canvas.setColor(new Color(27 + index * 12, 35 + index * 11, 47 + index * 8));
+                if (coat) canvas.fillPolygon(new int[] {70, 92, 128, 150, 187, 157, 146, 150, 70, 74, 63, 33},
+                        new int[] {53, 38, 38, 53, 153, 166, 111, 222, 222, 111, 166, 153}, 12);
+                else canvas.fillRoundRect(77, 37, 66, 185, 12, 12);
+                canvas.setColor(new Color(181, 143, 101));
+                canvas.drawLine(110, 55, 110, 217);
+                for (int y = 101; y < 201; y += 23) canvas.fillOval(116, y, 5, 5);
+            } finally {
+                canvas.dispose();
+            }
+            var bytes = new ByteArrayOutputStream();
+            ImageIO.write(art, "png", bytes);
+            var asset = ingestion.ingest(id, bytes.toByteArray());
+            Files.write(state.resolve(mediaId + ".png"), bytes.toByteArray());
+            images.add(new ProductMedia(mediaId, id, variant, asset.assetRevision(),
+                    "https://127.0.0.1:" + port + "/demo-media/" + mediaId + ".png",
+                    name + (index == 0 ? " illustration" : index == 1 ? " medium illustration" : " large illustration")));
+            assets.add(asset);
+        }
+        updates.update(new UpdateDraftProduct.Command(id, draft.revision(),
+                new ProductContent(name, coat ? "A tailored coat for cool weather." : "A softly woven scarf for layering."),
+                variants, images));
+        var product = products.load(id).orElseThrow();
+        for (int index = 0; index < images.size(); index++) {
+            var image = images.get(index);
+            var asset = assets.get(index);
+            bindings.bind(new BindProductImageAssociation.Command(id, product.revision(), image.id(), product.revision(),
+                    asset.assetId(), asset.assetRevision(), asset.sha256(), image.variantId()));
+            subjects.add(new MediaSubject(image.id(), asset.assetId().toString(), asset.assetRevision(), product.revision(), image.variantId()));
+        }
+        authority.subjects.put(id, List.copyOf(subjects));
+        return product;
+    }
 
     @Test
     void commercialHttpComposesOnlyExactPersistedVariantFacts() throws Exception {
@@ -1373,6 +1503,7 @@ class ControlledProductPublicationIntegrationTest {
         final AtomicReference<ReservationPolicyPort.Scope> scope =
                 new AtomicReference<>(ReservationPolicyPort.Scope.FIXED_STOCK_RESERVATIONS_ONLY);
         final AtomicReference<Runnable> beforeInventory = new AtomicReference<>();
+        final AtomicReference<String> unavailableDemoVariant = new AtomicReference<>();
         final ManageVariantBasePrice pricing;
         final ManageStockReservations inventory;
         final InitializeStock initializer;
@@ -1388,7 +1519,8 @@ class ControlledProductPublicationIntegrationTest {
             reads.setReadOnly(true);
             var writes = new TransactionTemplate(manager);
             pricing = new ManageVariantBasePrice(
-                    (product, variant) -> priceUnavailable.get() ? new ProductVariantEvidence.Unavailable()
+                    (product, variant) -> priceUnavailable.get() || variant.equals(unavailableDemoVariant.get())
+                            ? new ProductVariantEvidence.Unavailable()
                             : evidence.observe(product, variant),
                     (intent, exact) -> new BasePriceAuthorizationPort.Authorized(intent, exact,
                             new BasePriceAuthorizationPort.ActorEvidence(actor, BasePriceAuthorizationPort.Currentness.CURRENT,

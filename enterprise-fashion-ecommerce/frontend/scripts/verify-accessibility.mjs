@@ -1,8 +1,9 @@
 // Bounded real-browser checks using Chrome's DevTools pipe; no added dependencies.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { join, resolve, extname } from 'node:path';
 import assert from 'node:assert/strict';
 
@@ -12,6 +13,7 @@ let assetFailure;
 let catalogueFixture = { status: 503, body: null };
 let catalogueRelease;
 let catalogueRequestCount = 0;
+let commercialFixtureCalls = 0;
 const server = createServer(async (req, res) => {
   try {
     const pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
@@ -21,6 +23,15 @@ const server = createServer(async (req, res) => {
       if (catalogueRelease) await catalogueRelease;
       res.writeHead(fixture.status, { 'Content-Type': fixture.status === 503 && fixture.body !== null ? 'application/problem+json' : 'application/json', 'Cache-Control': 'no-store', 'X-Correlation-ID': 'browser-fixture' });
       res.end(JSON.stringify(fixture.body));
+      return;
+    }
+    if (pathname === '/api/v1/products/fixture-product/variants/fixture-variant/commercial-detail') {
+      const retry = ++commercialFixtureCalls > 1;
+      res.writeHead(retry ? 200 : 503, { 'Content-Type': retry ? 'application/json' : 'application/problem+json',
+        'Cache-Control': 'no-store', 'X-Correlation-ID': 'browser-fixture' });
+      res.end(JSON.stringify(retry ? { productId: 'fixture-product', variantId: 'fixture-variant',
+        basePrice: { status: 'CURRENT', amount: 125.5, currency: 'ZAR' }, availability: 'UNAVAILABLE' }
+        : { type: 'about:blank', status: 503, title: 'Service Unavailable', correlationId: 'browser-fixture' }));
       return;
     }
     if (pathname === '/api/v1/products/fixture-product') {
@@ -47,10 +58,16 @@ const server = createServer(async (req, res) => {
   } catch { res.writeHead(404).end(); }
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-const base = `http://127.0.0.1:${server.address().port}`;
+const demoUrl = process.env.COMMERCIAL_DEMO_URL;
+const demoPin = process.env.COMMERCIAL_DEMO_SPKI;
+if (demoUrl && (!/^https:\/\/127\.0\.0\.1:[0-9]{4,5}$/.test(demoUrl) || !/^[A-Za-z0-9+/]{43}=$/.test(demoPin ?? ''))) {
+  throw new Error('Expected a loopback demo URL and a certificate SPKI pin');
+}
+const base = demoUrl ?? `http://127.0.0.1:${server.address().port}`;
 const profile = await mkdtemp(join(tmpdir(), 'storefront-a11y-'));
 const chrome = spawn(process.env.CHROME_BIN || 'google-chrome', [
   '--headless', '--disable-gpu', '--no-first-run', '--remote-debugging-pipe',
+  ...(demoUrl ? [`--ignore-certificate-errors-spki-list=${demoPin}`] : []),
   `--user-data-dir=${profile}`, 'about:blank',
 ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
 let sequence = 0;
@@ -123,7 +140,7 @@ async function waitFor(condition) {
     const deadline = performance.now() + 10000;
     function check() {
       if (${condition}) resolve(true);
-      else if (performance.now() > deadline) reject(new Error('Expected browser state was not observed'));
+      else if (performance.now() > deadline) reject(new Error('Expected browser state was not observed: ' + location.pathname + ' ' + document.querySelector('main')?.innerText.slice(0, 300)));
       else requestAnimationFrame(check);
     }
     check();
@@ -161,11 +178,90 @@ async function checkFocusedLink() {
   assert.equal(result.contained, true, `Focus outline clipped: ${JSON.stringify(result)}`);
   assert.equal(result.unobscured, true, `Focused link obscured: ${JSON.stringify(result)}`);
 }
+async function verifyCommercialDemo() {
+  const coat = 'a[href="/products/demo-coat"]';
+  const scarf = 'a[href="/products/demo-scarf"]';
+  await waitFor(`document.querySelector('${coat}') && document.querySelector('${scarf}')`);
+  await evaluate(`document.querySelector('${coat}').focus()`);
+  await key('Enter', 'Enter', 13);
+  await ready('Harbour Wool Coat');
+  const select = async id => {
+    await evaluate(`(() => {
+      const control = document.querySelector('#product-variant');
+      control.focus();
+      control.value = ${JSON.stringify(id)};
+      control.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+  };
+  const panel = "document.querySelector('.commercial [role=status]').textContent";
+  const rendered = name => `[...document.querySelectorAll('.media img')].some(image => image.complete && image.naturalWidth > 0 && image.alt.includes('${name}'))`;
+  await waitFor(rendered('illustration'));
+  await select('demo-coat-m');
+  await waitFor(`${panel}.includes('1\u00a0250,50') && ${panel}.includes('In stock') && ${rendered('medium illustration')}`);
+  assert.equal(await evaluate('document.activeElement.id'), 'product-variant');
+  await select('demo-coat-l');
+  await waitFor(`${panel}.includes('1\u00a0399,25') && ${panel}.includes('Out of stock') && ${rendered('large illustration')}`);
+  assert.equal(await evaluate(rendered('medium illustration')), false);
+  await select('demo-coat-xl');
+  await waitFor(`${panel}.includes('Base Price temporarily unavailable')
+    && ${panel}.includes('Availability temporarily unavailable')`);
+  await key('Tab', 'Tab', 9);
+  assert.equal(await evaluate('document.activeElement.textContent.trim()'), 'Retry commercial details');
+  await key('Enter', 'Enter', 13);
+  await waitFor(`${panel}.includes('Availability temporarily unavailable')`);
+  assert.equal(await evaluate('document.activeElement.textContent.trim()'), 'Retry commercial details');
+  await select('demo-coat-m');
+  await select('demo-coat-l');
+  await waitFor(`${panel}.includes('1 399,25') && ${panel}.includes('Out of stock')`);
+  const loaded = nextEvent('Page.loadEventFired');
+  await command('Page.reload', {}, session);
+  await loaded;
+  await ready('Harbour Wool Coat');
+  assert.equal(await evaluate("document.querySelector('#product-variant').value"), '');
+  await select('demo-coat-m');
+  await waitFor(`${panel}.includes('1\u00a0250,50') && ${panel}.includes('In stock')`);
+  await command('Network.enable', {}, session);
+  await command('Network.setBlockedURLs', {
+    urls: ['*/api/v1/products/demo-coat/variants/demo-coat-l/commercial-detail'],
+  }, session);
+  await select('demo-coat-l');
+  await waitFor(`${panel}.includes('Commercial details could not be verified')`);
+  assert.equal(await evaluate(`${panel}.includes('1 250,50')`), false);
+  await command('Network.setBlockedURLs', { urls: [] }, session);
+  await key('Tab', 'Tab', 9);
+  assert.equal(await evaluate('document.activeElement.textContent.trim()'), 'Retry commercial details');
+  await key('Enter', 'Enter', 13);
+  await waitFor(`${panel}.includes('1 399,25') && ${panel}.includes('Out of stock')`);
+  console.log('PASS: browser-blocked transport with keyboard retry against the real endpoint');
+  await evaluate(`[...document.querySelectorAll('main a')].find(link => link.textContent === 'Back to Catalogue').click()`);
+  await waitFor(`document.querySelector('${scarf}')`);
+  await evaluate(`document.querySelector('${scarf}').click()`);
+  await ready('Dune Woven Scarf');
+  await select('demo-scarf-one');
+  await waitFor(`${panel}.includes('Base Price not confirmed') && ${panel}.includes('Availability not confirmed')`);
+  const state = process.env.COMMERCIAL_DEMO_STATE;
+  await writeFile(join(state, 'withdraw-demo-scarf'), '', { flag: 'wx' });
+  const deadline = performance.now() + 10000;
+  while (!(await stat(join(state, 'scarf-withdrawn')).catch(() => null))) {
+    assert.ok(performance.now() < deadline, 'Expected committed fixture withdrawal');
+    await delay(100);
+  }
+  await select('');
+  await select('demo-scarf-one');
+  await ready('Product details');
+  await waitFor("document.querySelector('main').textContent.includes('Product not found.')");
+  assert.equal(await evaluate("document.querySelector('.commercial')"), null);
+  console.log('PASS: real Chrome → Angular → Spring Boot → PostgreSQL catalogue, exact variants, media, refresh and unconfirmed commercial facts');
+}
+
 try {
   const { targetId } = await command('Target.createTarget', { url: 'about:blank' });
   ({ sessionId: session } = await command('Target.attachToTarget', { targetId, flatten: true }));
   await command('Page.enable', {}, session);
   await command('Page.navigate', { url: base }, session);
+  if (demoUrl) {
+    await verifyCommercialDemo();
+  } else {
   await ready('Welcome to the storefront');
   assert.equal(await evaluate(`document.querySelectorAll('main').length`), 1);
   assert.equal(await evaluate(`document.querySelector('nav a').getAttribute('aria-current')`), 'page');
@@ -364,7 +460,14 @@ try {
   })()`);
   await waitFor(`document.querySelector('#product-variant').value === 'fixture-variant'
     && document.querySelectorAll('main .media app-product-summary-image').length === 2`);
-  assert.equal(await evaluate(`document.activeElement.id`), 'product-variant');
+  await waitFor(`document.querySelector('.commercial [role=status]').textContent.includes('temporarily unavailable')`);
+  await key('Tab', 'Tab', 9);
+  assert.equal(await evaluate('document.activeElement.textContent.trim()'), 'Retry commercial details');
+  await key('Enter', 'Enter', 13);
+  await waitFor(`document.querySelector('.commercial [role=status]').textContent.includes('125,50')
+    && document.querySelector('.commercial [role=status]').textContent.includes('Availability temporarily unavailable')`);
+  assert.equal(await evaluate('document.activeElement.textContent.trim()'), 'Retry commercial details');
+  console.log('PASS: commercial status, keyboard retry, partial recovery and focus retention (synthetic transport)');
   await evaluate(`[...document.querySelectorAll('main a')].find(link => link.textContent === 'Back to Catalogue').focus()`);
   await key('Enter', 'Enter', 13);
   await waitFor(`location.pathname === '/' && document.querySelector('section article h3')?.textContent === 'Synthetic accessory'`);
@@ -421,6 +524,7 @@ try {
     await evaluate('window.announcementObserver.disconnect()');
     await checkSemantics();
     console.log('PASS: overlapping wildcard navigation cancellation, exclusive announcements and obsolete catalogue suppression');
+  }
   }
   console.log('These bounded checks do not certify WCAG conformance or replace manual assistive-technology/zoom review.');
 } finally {
