@@ -747,3 +747,28 @@ Synthetic evidence and collaborators run only on the backend test classpath.
 Operational visibility, public exposure, tax and payable-price policy, and
 applicable independent review remain gated. The demo does not establish a hold,
 purchase eligibility, or operational activation.
+
+## Controlled Cart
+
+The runner above also starts the isolated [controlled Cart contract](../specifications/contracts/cart/controlled-cart-contract.md).
+For manual use, start `node scripts/commercial-demo.mjs`, open the printed HTTPS
+URL using the disposable Chrome profile and certificate pin, and visit `/cart`.
+Enter the one-time Cart access code printed by the runner within its 10-minute fixture window. The protected
+browser grant stays valid across refresh within that run.
+
+Return to the Catalogue, open **Harbour Wool Coat**, select a Variant, enter
+the intended quantity and activate **Add to Cart**. Open **View Cart** to
+inspect persisted intent. Replace the quantity, refresh the page and confirm
+it remains saved. Add a different Variant as a distinct item. Remove the
+items using their named controls to return to the empty Cart.
+
+Use **Check Cart operation** if a mutation is unconfirmed. This reconciles
+the original operation before repeating it when permitted. Use **Refresh Cart
+observations** for current commercial presentation. The displayed Base Price
+and availability are independent observations. Cart intent reserves no Stock
+and establishes no guarantee or purchase eligibility.
+
+`node scripts/commercial-demo.mjs --verify` exercises the real Cart and
+commercial storefront journey. Ctrl+C stops the runner and Testcontainers
+cleans up the disposable database. Operational Guest and Customer Cart
+ownership and applicable independent review remain gated.

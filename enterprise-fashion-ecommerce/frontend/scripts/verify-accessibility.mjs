@@ -178,6 +178,92 @@ async function checkFocusedLink() {
   assert.equal(result.contained, true, `Focus outline clipped: ${JSON.stringify(result)}`);
   assert.equal(result.unobscured, true, `Focused link obscured: ${JSON.stringify(result)}`);
 }
+async function signalDemo(requestFile, evidenceFile) {
+  const state = process.env.COMMERCIAL_DEMO_STATE;
+  await writeFile(join(state, requestFile), '', { flag: 'wx' });
+  const deadline = performance.now() + 10000;
+  while (!(await stat(join(state, evidenceFile)).catch(() => null))) {
+    assert.ok(performance.now() < deadline, 'Expected committed fixture operation');
+    await delay(100);
+  }
+}
+
+async function verifyCartDemo() {
+  const button = label => `[...document.querySelectorAll('main button')].find(b => b.textContent.trim() === ${JSON.stringify(label)})`;
+  const click = async label => {
+    await waitFor(`!!${button(label)} && !${button(label)}.disabled`);
+    await evaluate(`${button(label)}.focus()`);
+    await key('Enter', 'Enter', 13);
+  };
+  const page = path => command('Page.navigate', {url: base + path}, session);
+  const select = async id => {
+    await waitFor("document.querySelector('#product-variant') !== null");
+    await evaluate(`(() => {
+      const control = document.querySelector('#product-variant');
+      control.value = ${JSON.stringify(id)};
+      control.dispatchEvent(new Event('change', {bubbles: true}));
+    })()`);
+  };
+  await page('/cart');
+  await ready('Cart');
+  await waitFor("document.querySelector('#cart-access') !== null");
+  const secret = process.env.COMMERCIAL_CART_SECRET;
+  assert.match(secret ?? '', /^[a-f0-9]{64}$/);
+  await evaluate(`(() => {
+    const input = document.querySelector('#cart-access');
+    input.value = ${JSON.stringify(secret)};
+    input.dispatchEvent(new Event('input', {bubbles:true}));
+  })()`);
+  await click('Open controlled Cart');
+  await waitFor("document.querySelector('main')?.textContent.includes('Your Cart is empty.')");
+  await page('/products/demo-coat');
+  await ready('Harbour Wool Coat');
+  await select('demo-coat-m');
+  await click('Add to Cart');
+  await waitFor("document.querySelector('main')?.textContent.includes('Cart change confirmed.')");
+  await click('Add to Cart');
+  await waitFor("document.querySelector('main')?.textContent.includes('item already exists')");
+  await page('/cart');
+  await ready('Cart');
+  await waitFor("document.querySelector('main')?.textContent.includes('Saved intended quantity: 1')");
+  await evaluate("document.querySelector('#quantity-0').value = '3'");
+  await command('Network.setBlockedURLs', {urls: ['*/api/v1/cart/operations']}, session);
+  await click('Update quantity');
+  await waitFor("document.querySelector('main')?.textContent.includes('Cart change is unconfirmed')");
+  await command('Network.setBlockedURLs', {urls: []}, session);
+  await click('Check Cart operation');
+  await waitFor("document.querySelector('main')?.textContent.includes('Saved intended quantity: 3')");
+  await page('/cart');
+  await waitFor("document.querySelector('main')?.textContent.includes('Saved intended quantity: 3')");
+  await page('/products/demo-coat');
+  await ready('Harbour Wool Coat');
+  await select('demo-coat-l');
+  await click('Add to Cart');
+  await waitFor("document.querySelector('main')?.textContent.includes('Cart change confirmed.')");
+  await page('/cart');
+  await ready('Cart');
+  await waitFor("document.querySelectorAll('main li').length === 2");
+  await waitFor("document.querySelector('main')?.textContent.includes('Out of stock')");
+  await signalDemo('change-demo-coat-commercial', 'coat-commercial-changed');
+  await click('Refresh Cart observations');
+  await waitFor("document.querySelector('main')?.textContent.includes('1\u00a0275,75')"
+    + " && [...document.querySelectorAll('main li')].every(line => line.textContent.includes('In stock'))");
+  await signalDemo('withdraw-demo-coat', 'coat-withdrawn');
+  await click('Refresh Cart observations');
+  await waitFor("[...document.querySelectorAll('main li')].filter(line => line.textContent.includes('Product details not confirmed')).length === 2"
+    + " && !document.querySelector('main')?.textContent.includes('In stock')");
+  for (const variant of ['demo-coat-l', 'demo-coat-m']) {
+    const remove = `document.querySelector('button[aria-label="Remove ${variant}"]')`;
+    await waitFor(`!!${remove} && !${remove}.disabled`);
+    await evaluate(`${remove}.focus()`);
+    await key('Enter', 'Enter', 13);
+    await waitFor(`${remove} === null`);
+    assert.equal(await evaluate("document.activeElement.textContent.trim()"), 'Cart');
+  }
+  await waitFor("document.querySelector('main')?.textContent.includes('Your Cart is empty.')");
+  console.log('PASS: real PostgreSQL Cart bootstrap, distinct Variants, duplicate rejection, quantity replacement, reload and keyboard removal');
+}
+
 async function verifyCommercialDemo() {
   const coat = 'a[href="/products/demo-coat"]';
   const scarf = 'a[href="/products/demo-scarf"]';
@@ -239,13 +325,7 @@ async function verifyCommercialDemo() {
   await ready('Dune Woven Scarf');
   await select('demo-scarf-one');
   await waitFor(`${panel}.includes('Base Price not confirmed') && ${panel}.includes('Availability not confirmed')`);
-  const state = process.env.COMMERCIAL_DEMO_STATE;
-  await writeFile(join(state, 'withdraw-demo-scarf'), '', { flag: 'wx' });
-  const deadline = performance.now() + 10000;
-  while (!(await stat(join(state, 'scarf-withdrawn')).catch(() => null))) {
-    assert.ok(performance.now() < deadline, 'Expected committed fixture withdrawal');
-    await delay(100);
-  }
+  await signalDemo('withdraw-demo-scarf', 'scarf-withdrawn');
   await select('');
   await select('demo-scarf-one');
   await ready('Product details');
@@ -261,6 +341,7 @@ try {
   await command('Page.navigate', { url: base }, session);
   if (demoUrl) {
     await verifyCommercialDemo();
+    await verifyCartDemo();
   } else {
   await ready('Welcome to the storefront');
   assert.equal(await evaluate(`document.querySelectorAll('main').length`), 1);

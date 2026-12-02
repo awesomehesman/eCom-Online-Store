@@ -1,6 +1,6 @@
 // Explicit loopback-only runner for the isolated test-runtime storefront.
 import { spawn } from 'node:child_process';
-import { createHash, X509Certificate } from 'node:crypto';
+import { createHash, randomBytes, X509Certificate } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { request as upstream } from 'node:http';
@@ -15,6 +15,8 @@ const frontend = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const root = join(frontend, 'dist/storefront/browser');
 const state = await mkdtemp(join(tmpdir(), 'storefront-commercial-'));
 const started = Date.now();
+const cartSecret = randomBytes(32).toString("hex");
+const cartBootstrapLifetime = "PT10M";
 let backend;
 let backendPort;
 let server;
@@ -44,18 +46,27 @@ try {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const path = decodeURIComponent(new URL(req.url, 'https://127.0.0.1').pathname);
-      if (req.method !== 'GET') { res.writeHead(405).end(); return; }
-      if (path === '/api/v1/products' || path.startsWith('/api/v1/products/')) {
+      const cart = /^\/api\/v1\/cart(?:\/(?:bootstrap|operations|reconcile))?$/.test(path);
+      if (req.method !== 'GET' && !(cart && req.method === 'POST')) { res.writeHead(405).end(); return; }
+      if (cart || path === '/api/v1/products' || path.startsWith('/api/v1/products/')) {
+        if (req.method === 'POST' && !/^[1-9]\d{0,3}$/.test(req.headers['content-length'] ?? '')) {
+          res.writeHead(413).end(); return;
+        }
         if (!backendPort) { res.writeHead(503).end(); return; }
         const headers = { accept: req.headers.accept, 'x-correlation-id': req.headers['x-correlation-id'] };
+        if (cart) {
+          for (const name of ['origin', 'cookie', 'content-type', 'content-length', 'x-xsrf-token']) {
+            headers[name] = req.headers[name];
+          }
+        }
         for (const key of Object.keys(headers)) if (!headers[key]) delete headers[key];
-        const call = upstream({ hostname: '127.0.0.1', port: backendPort, path: req.url, headers }, result => {
+        const call = upstream({ hostname: '127.0.0.1', port: backendPort, path: req.url, method: req.method, headers }, result => {
           res.writeHead(result.statusCode, result.headers);
           result.pipe(res);
         });
         call.on('error', () => res.writeHead(502).end());
         res.on('close', () => call.destroy());
-        call.end();
+        req.pipe(call);
         return;
       }
       const media = /^\/demo-media\/(demo-(?:coat|scarf)-art-[0-2]\.png)$/.exec(path);
@@ -82,7 +93,7 @@ try {
     ['PATH', 'HOME', 'JAVA_HOME', 'TMPDIR', 'GRADLE_USER_HOME'].includes(name)));
   backend = run('./gradlew', ['--offline', '--no-daemon', '--dependency-verification=strict', 'commercialDemo'], {
     cwd: resolve(frontend, '../backend'), detached: true,
-    env: { ...localTools, COMMERCIAL_DEMO_STATE: state, COMMERCIAL_DEMO_PORT: String(server.address().port) },
+    env: { ...localTools, COMMERCIAL_CART_SECRET: cartSecret, COMMERCIAL_CART_BOOTSTRAP_LIFETIME: cartBootstrapLifetime, COMMERCIAL_DEMO_STATE: state, COMMERCIAL_DEMO_PORT: String(server.address().port) },
   }).then(() => { stopping = true; }, failure => { stopping = true; return failure; });
   while (!stopping && Date.now() - started < 180000) {
     const port = await readFile(join(state, 'backend-port'), 'utf8').catch(() => '');
@@ -96,9 +107,10 @@ try {
   console.log(`Storefront: ${url}\nBackend: http://127.0.0.1:${backendPort}\nChrome SPKI: ${pin}`);
   if (process.argv.includes('--verify')) {
     await run(process.execPath, ['scripts/verify-accessibility.mjs'], {
-      cwd: frontend, env: { ...process.env, COMMERCIAL_DEMO_URL: url, COMMERCIAL_DEMO_SPKI: pin, COMMERCIAL_DEMO_STATE: state },
+      cwd: frontend, env: { ...process.env, COMMERCIAL_CART_SECRET: cartSecret, COMMERCIAL_DEMO_URL: url, COMMERCIAL_DEMO_SPKI: pin, COMMERCIAL_DEMO_STATE: state },
     });
   } else {
+    console.log(`One-time Cart access code: ${cartSecret}. Enter it on /cart within the 10-minute fixture window.`);
     console.log('Use a disposable Chrome profile and --ignore-certificate-errors-spki-list with the printed pin. Ctrl+C stops the demo.');
     while (!stopping) await delay(250);
   }

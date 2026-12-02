@@ -342,7 +342,7 @@ class ControlledReservationIntegrationTest {
                 VALUES ('upgrade-variant', 'upgrade-location', 'upgrade-product', 20, ?, 'upgrade',
                    'DRAFT', 'revision', 'location', ?, 'assignment', 'assurance', 'decision', false)
                 """, UUID.randomUUID(), actor);
-        var upgrade = Flyway.configure().dataSource(source).load();
+        var upgrade = Flyway.configure().dataSource(source).target("23").load();
         assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(1);
         upgrade.validate();
         assertThat(prior.queryForObject("SELECT quantity FROM inventory.stock_initialization", Long.class)).isEqualTo(20L);

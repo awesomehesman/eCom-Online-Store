@@ -15,6 +15,11 @@ export const routes: Routes = [
       .then(m => m.ProductDetailComponent),
   },
   {
+    path: 'cart',
+    title: 'Cart',
+    loadComponent: () => import('./storefront/features/cart/cart-page.component').then(m => m.CartPageComponent),
+  },
+  {
     path: '**',
     title: 'Page not available',
     loadComponent: () => import('./pages/not-found/page-not-found.component').then(m => m.PageNotFound),

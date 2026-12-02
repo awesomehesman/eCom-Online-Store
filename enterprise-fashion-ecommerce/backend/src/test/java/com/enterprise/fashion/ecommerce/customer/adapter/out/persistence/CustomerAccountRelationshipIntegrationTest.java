@@ -116,7 +116,7 @@ class CustomerAccountRelationshipIntegrationTest {
     @Test
     void cleanMigrationInstallsCustomerSchema() {
         flyway.validate();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("23");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("24");
         assertThat(adapter().observe(pair())).isEqualTo(Observation.Status.ABSENT);
     }
 
