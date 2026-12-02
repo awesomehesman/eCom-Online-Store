@@ -4,9 +4,9 @@
 - **Title:** Stock Reservation Duration Policy
 - **Type:** Product Decision
 - **Status:** Proposed
-- **Version:** 0.1.0
+- **Version:** 0.2.0
 - **Date:** 2026-10-13
-- **Last Updated:** 2026-10-13
+- **Last Updated:** 2026-12-02
 - **Owner:** Product
 - **Authoritative:** false
 - **Supersedes:** N/A
@@ -24,7 +24,33 @@ What Product policy should govern the duration and expiry of an Inventory-owned 
 
 ## Decision — Unselected
 
-**NO OPTION SELECTED.** Product item 12 remains open. A duration rule, its applicable contexts, and any relationship to a permitted reservation start, release or consumption require evidence and affected-owner review before Product acceptance. This record grants no policy, Contract or implementation authority.
+**NO OPERATIONAL OPTION SELECTED.** Product item 12 remains open. A duration rule, its applicable contexts, and any relationship to a permitted reservation start, release or consumption require evidence and affected-owner review before Product acceptance. Operational policy, Contract and implementation authority remain pending. The controlled scope is recorded below.
+
+## Controlled disposition — 2026-12-02
+
+The project founder supplied this confirmation directly in the implementation
+conversation on 2026-12-02:
+
+> I confirm COM-D01–COM-D10 as recommended and explicitly authorize the following controlled implementation policies:
+>
+> 1. Use a test-supplied reservation duration with no operational default, measured from trusted reservation creation, with irreversible expiry at `currentTime >= expiresAt` and separately authorized release.
+> 2. Calculate authoritative Available-to-Sell from fixed authoritative V22 on-hand Stock minus active reservations. Commitment, adjustment and consumption paths must be explicitly excluded and their exclusion enforced. Safety Stock is explicitly inapplicable within this bounded scope.
+>
+> I authorize PRODUCT-03E.2 implementation subject to the previously established acceptance criteria and applicable independent review requirements.
+>
+> Production operational activation, public availability exposure and customer-facing reservation duration remain unauthorized.
+>
+> Proceed with the complete PRODUCT-03E.2 implementation, testing and self-review. Do not request another confirmation unless a materially different policy decision becomes necessary.
+
+The assistant recommended the COM-D01–COM-D10 direction. The quoted founder
+confirmation authorizes the controlled implementation. Individual accountable-owner
+concurrence and independent review require their own attributable evidence where
+applicable. This confirmation does not establish either.
+
+The [internal controlled contract](../contracts/inventory/internal-reservation-and-availability-contract.md)
+sets the executable boundary. Applicable independent review remains binding.
+This decision remains Proposed for the operational policy described below.
+Customer-facing duration, public exposure and production activation remain unauthorized.
 
 ## Alternatives Considered — Not Formally Compared
 
@@ -53,7 +79,7 @@ An accepted Product duration policy would still need to preserve current authori
 
 Formal comparison must assess: customer Checkout continuity and clear expectations; current Inventory availability and Overselling prevention; fairness when Stock is scarce; abandonment and retained-Stock effects; Payment and Order coordination without authority transfer; distinguishable expiry, release and consumption; timeout, duplicate, replay, concurrency and uncertain-outcome recovery; and support, audit and operational cost. Reversibility and migration consequences must be considered before acceptance.
 
-Required evidence includes attributable Product goals and permitted commerce contexts; Inventory observations or credible workload evidence about scarcity, turnover, reservation occupancy and abandoned Checkout; Checkout, Order and Payment journey/failure cases; operational support and reconciliation needs; customer-facing communication implications; and Security review of abuse and denial risks. Evidence must distinguish current repository requirements from measured operation, estimates and stakeholder proposals. This record contains no measurement or stakeholder approval.
+Required evidence includes attributable Product goals and permitted commerce contexts; Inventory observations or credible workload evidence about scarcity, turnover, reservation occupancy and abandoned Checkout; Checkout, Order and Payment journey/failure cases; operational support and reconciliation needs; customer-facing communication implications; and Security review of abuse and denial risks. Evidence must distinguish current repository requirements from measured operation, estimates and stakeholder proposals. Operational policy measurement and stakeholder approval remain outstanding.
 
 ## Open Questions and Dependencies
 
@@ -62,7 +88,7 @@ Required evidence includes attributable Product goals and permitted commerce con
 3. How should the policy account for scarce Stock, abandonment, interrupted Checkout and delayed or uncertain Payment or Order outcomes without creating an indefinite hold or fabricated release?
 4. What, if any, differentiated treatment is justified across permitted contexts, and how would fairness and customer communication be assessed?
 5. Which start, expiry, release and consumption semantics would an accepted policy require? No binding trigger, clock rule, grace period or renewal policy is chosen here.
-6. Which existing or new Contract, Architecture, operational and migration reviews would be needed after policy selection? This record changes none.
+6. Which existing or new Contract, Architecture, operational and migration reviews would be needed after policy selection? Operational reviews remain to be determined.
 
 ## Consequences, Risks and Reversibility
 
@@ -106,4 +132,5 @@ This record does not select a preferred alternative, duration, numerical limit, 
 
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
+| 0.2.0 | 2026-12-02 | Proposed | Recorded the exact attributable founder confirmation for controlled COM-D01–COM-D10 implementation and preserved unresolved customer duration and operational gates. |
 | 0.1.0 | 2026-10-13 | Proposed | Framed the unresolved Product-owned Stock Reservation duration question, unselected policy alternatives, evaluation evidence and owner reviews while preserving Inventory authority, Checkout/Order/Payment separation, uncertainty and Overselling controls, and separate acceptance and implementation gates. |
