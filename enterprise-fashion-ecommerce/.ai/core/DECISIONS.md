@@ -1,9 +1,9 @@
 ---
 title: DECISIONS
-version: 1.0.122
+version: 1.0.124
 status: Approved
 owner: Architecture
-last_updated: 2026-12-02
+last_updated: 2026-12-03
 authoritative: true
 review_cycle: Quarterly
 ---
@@ -675,7 +675,7 @@ DEC-0026 0.1.0 remains a Proposed, non-authoritative Product-owned decision. Its
 
 DEC-0027 0.1.0 remains a Proposed, non-authoritative Product-owned decision. Its three operational escalation alternatives remain unselected and unranked. Product owns the unresolved policy; Operations and Administration coordinate only within separately approved authority. Customer, Notifications, Identity, Security and every owning Domain retain their established authority. DEC-0012 remains Proposed and grants no Staff Role or Permission; DEC-0026 and `PRODUCT.md` §24 item 18 remain separately unresolved, while item 24 remains open. No staffing model, case owner, escalation route, approval chain, support target, Contract, schema, mechanism or implementation is selected, and no production support process is implied. Indexing grants no comparative evaluation, Product policy acceptance or implementation authority.
 
-DEC-0028 0.1.0 remains a Proposed, non-authoritative Product-owned decision. Its three payment-method breadth alternatives remain unselected and unranked. `PRODUCT.md` §24 item 6 remains unresolved, and `ARCHITECTURE.md` §34 item 5 remains separately unresolved. Product owns the payment-method policy question; Architecture owns the separate provider-selection ADR. Payment retains authoritative Payment state and validated provider-evidence requirements, while Checkout and Order retain their established boundaries. Finance, Security and Operations safeguards remain applicable. No payment method, provider, commercial terms, Contract, API, schema, mechanism or implementation is selected. Indexing grants no comparative evaluation, Product policy acceptance, Architecture provider selection or implementation authority.
+DEC-0028 0.1.1 remains a Proposed, non-authoritative Product-owned decision. Its three payment-method breadth alternatives remain unselected and unranked. `PRODUCT.md` §24 item 6 remains unresolved, and `ARCHITECTURE.md` §34 item 5 remains separately unresolved. Product owns the payment-method policy question; Architecture owns the separate provider-selection ADR. Payment retains authoritative Payment state and validated provider-evidence requirements, while Checkout and Order retain their established boundaries. Finance, Security and Operations safeguards remain applicable. No payment method, provider, commercial terms, Contract, API, schema, mechanism or implementation is selected. Indexing grants no comparative evaluation, Product policy acceptance, Architecture provider selection or implementation authority. The record references deferred [PAYMENT-07](../../ROADMAP.md#payment-07--delegated-payments-and-shareable-payment-requests) for future compatibility review.
 
 DEC-0029 0.1.0 remains a Proposed, non-authoritative Product-owned decision. Its three shipping-policy alternatives remain unselected and unranked. `PRODUCT.md` §24 item 7 remains unresolved; item 8 remains separately unresolved, as does `ARCHITECTURE.md` §34 item 6. Product owns customer-facing shipping policy. Shipping owns delivery choices, quotation evidence, Shipment lifecycle and authoritative delivery outcomes; Checkout and Order retain their established boundaries. Finance, Pricing, Operations, Security and Legal/Privacy responsibilities remain preserved. DEC-0014 and DEC-0016 remain Proposed. No carrier, delivery service, geography, guarantee, fee, threshold, Contract, API, schema, mechanism or implementation is selected. Indexing grants no comparative evaluation, Product policy acceptance, Architecture provider selection or implementation authority.
 
@@ -827,6 +827,8 @@ The exception MUST be explicit, time-bound, auditable, and reviewed before expir
 
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
+| 1.0.124 | 2026-12-03 | Approved | Indexed the prospective DEC-0001 Gradle 8.14.8 conditional Engineering and Security disposition and verified candidate evidence. Effectiveness remains subject to applicable review and authorized integration. |
+| 1.0.123 | 2026-12-03 | Approved | Synchronized the DEC-0028 v0.1.1 deferred PAYMENT-07 cross-reference while preserving Proposed status and unselected method and provider policy. |
 | 1.0.122 | 2026-12-02 | Approved | Synchronized Proposed DEC-0015 v0.2.0 with the separately authorized controlled reservation and availability scope, preserving unresolved operational policy and applicable independent review. |
 | 1.0.121 | 2026-12-02 | Approved | Synchronized DEC-0045 v1.1.0 with actual founder confirmation dated 2026-12-02 authorizing controlled implementation subject to independent review. |
 | 1.0.120 | 2026-12-01 | Approved | Synchronized Accepted DEC-0045 v1.1.0 with the isolated Stock implementation disposition and retained operational gates. |
