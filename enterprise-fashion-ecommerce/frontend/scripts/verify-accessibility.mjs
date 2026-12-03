@@ -281,6 +281,39 @@ async function verifyCartDemo() {
   }
   await waitFor("document.querySelector('main')?.textContent.includes('Your Cart is empty.')");
   console.log('PASS: real PostgreSQL Cart bootstrap, distinct Variants, duplicate rejection, quantity replacement, reload and keyboard removal');
+  await signalDemo('prepare-demo-purchase', 'purchase-prepared');
+  await page('/products/demo-purchase');
+  await ready('Purchase Fixture Scarf');
+  await select('demo-purchase-one');
+  await click('Add to Cart');
+  await waitFor("document.querySelector('main')?.textContent.includes('Cart change confirmed.')");
+  await page('/checkout');
+  await click('Begin Checkout');
+  await waitFor("document.querySelector('main')?.textContent.includes('Review and acknowledge')");
+  await click('Acknowledge Base Prices');
+  await waitFor("document.querySelector('main')?.textContent.includes('Payable amount ZAR 125.50')");
+  await evaluate(`(() => {
+    const button = [...document.querySelectorAll('main button')].find(v =>
+      v.textContent.trim() === 'Acknowledge total and submit synthetic Payment');
+    button.click();
+    button.click();
+  })()`);
+  const scenario = process.env.COMMERCIAL_PURCHASE_SCENARIO ?? 'SUCCESS';
+  const expected = scenario === 'DECLINE' ? 'Synthetic Payment declined.'
+    : scenario === 'PENDING' ? 'Synthetic Payment pending.'
+    : scenario === 'POST_PAYMENT_EXPIRED' ? 'Purchase outcome could not be confirmed.' : 'Order confirmed.';
+  const outcome = "document.querySelector('main')?.textContent.includes(" + JSON.stringify(expected) + ")";
+  await waitFor(outcome);
+  const orderReference = "[...document.querySelectorAll('main p')].find(p => p.textContent.includes('Order reference'))?.textContent ?? null";
+  const order = await evaluate(orderReference);
+  assert.equal(order !== null, scenario === 'SUCCESS');
+  await page('/checkout');
+  await waitFor(outcome);
+  await click('Check original purchase');
+  await waitFor(outcome);
+  assert.equal(await evaluate(orderReference), order);
+  await signalDemo('verify-demo-purchase', 'purchase-verified');
+  console.log('PASS: exact final amount, synthetic Payment ' + scenario + ', duplicate-submit exclusion and refresh recovery');
 }
 
 async function verifyCommercialDemo() {

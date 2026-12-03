@@ -1,9 +1,9 @@
 ---
 title: SPRING
-version: 1.6.0
+version: 1.6.1
 status: Approved
 owner: Engineering
-last_updated: 2026-11-25
+last_updated: 2026-12-03
 authoritative: false
 review_cycle: Quarterly
 ---
@@ -202,7 +202,7 @@ Spring Data JDBC annotations and types, `JdbcClient`, JDBC types, SQL representa
 
 Where an Approved requirement requires Optimistic Locking, explicit locking, constraints, or uniqueness, Spring persistence Adapters MUST implement those semantics without treating framework behavior as a substitute for governed invariants. `JdbcClient` explicit SQL and locking remain requirement-driven. Spring, JDBC, and database exceptions MUST NOT leak through project-owned Domain or application Contracts where project-owned failure semantics are required.
 
-JPA or Hibernate MUST NOT be introduced as a second aggregate-persistence model; jOOQ and MyBatis MUST NOT be introduced as additional repository-wide persistence models; and features MUST NOT select arbitrary persistence technologies independently. Acceptance of ADR-0018 does not admit Spring Data JDBC or `JdbcClient` dependencies or claim that persistence implementation, models, mappings, Repositories, SQL, schemas, tables, or migrations exist. Dependency admission and implementation remain separate changes governed by Accepted DEC-0001, which continues to govern Java 21, Spring Boot 3.5.16, Gradle 8.14.5, and dependency management. This standard does not select dependency coordinates or versions, a global transaction model, exact isolation levels, universal locking or automatic retry rules, connection-pool implementation or settings, timeout values, or numerical thresholds.
+JPA or Hibernate MUST NOT be introduced as a second aggregate-persistence model; jOOQ and MyBatis MUST NOT be introduced as additional repository-wide persistence models; and features MUST NOT select arbitrary persistence technologies independently. Acceptance of ADR-0018 does not admit Spring Data JDBC or `JdbcClient` dependencies or claim that persistence implementation, models, mappings, Repositories, SQL, schemas, tables, or migrations exist. Dependency admission and implementation remain separate changes governed by Accepted DEC-0001, which continues to govern Java 21, Spring Boot 3.5.16, the effective Gradle release, and dependency management. This standard does not select dependency coordinates or versions, a global transaction model, exact isolation levels, universal locking or automatic retry rules, connection-pool implementation or settings, timeout values, or numerical thresholds.
 
 PostgreSQL 18 remains the governed database-major baseline established by Accepted DEC-0002. Persistence mappings, Spring Repositories, query behavior, locking, and Database Transaction behavior MUST be tested with realistic PostgreSQL infrastructure where their semantics matter. Detailed data rules remain governed by `ARCHITECTURE.md`, `.ai/backend/DATABASE.md`, and `.ai/backend/POSTGRES.md` within each document's metadata-governed scope.
 
@@ -526,6 +526,7 @@ The lifecycle and authority of the following companion files MUST be determined 
 
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
+| 1.6.1 | 2026-12-03 | Approved | Aligned the operative Gradle reference in §22 with the effective release governed by DEC-0001. |
 | 1.6.0 | 2026-11-25 | Approved | Recorded the DEC-0001 Gradle 8.14.7 security amendment, effective after successful validation and authorized integration into develop. |
 | 1.5.0 | 2026-09-29 | Approved | Synchronized Accepted ADR-0021 by establishing Spring boundaries for Identity-owned local Customer Authentication authority while preserving Customer and Account authority, ADR-0019 and ADR-0020 Session boundaries, downstream credential and implementation neutrality, future external-provider governance, and separate DEC-0001 dependency admission without claiming implementation. |
 | 1.4.0 | 2026-09-29 | Approved | Synchronized Accepted ADR-0020 by establishing Spring Session JDBC with PostgreSQL as the approved Identity Session infrastructure while preserving ADR-0019 security semantics, inward-layer independence, Flyway authority, ADR-0018 persistence boundaries, and separate DEC-0001 dependency admission without claiming implementation. |

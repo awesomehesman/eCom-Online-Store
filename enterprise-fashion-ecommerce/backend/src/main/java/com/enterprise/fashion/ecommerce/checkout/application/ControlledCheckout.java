@@ -65,12 +65,66 @@ public final class ControlledCheckout {
                     next, evidence, cause, updated);
         }
     }
+    public record FinalTerms(String policy, String currency, BigDecimal payable, String evidence) {
+        public FinalTerms {
+            if (!"CONTROLLED-COMMERCIAL-V1".equals(policy) || !"ZAR".equals(currency)
+                    || payable == null || payable.scale() != 2 || payable.signum() <= 0
+                    || evidence == null || evidence.isBlank() || evidence.length() > 65536) {
+                throw new IllegalArgumentException("Invalid final commercial evidence");
+            }
+        }
+    }
+
+    public record PurchaseIntent(Context context, UUID checkout, long revision, UUID operation, FinalTerms acknowledged) {
+        public PurchaseIntent {
+            Objects.requireNonNull(context);
+            Objects.requireNonNull(checkout);
+            Objects.requireNonNull(operation);
+            Objects.requireNonNull(acknowledged);
+            if (revision < 0) throw new IllegalArgumentException("Invalid Checkout revision");
+        }
+    }
+
+    public record PurchaseClaim(PurchaseIntent intent, Attempt snapshot, UUID paymentOperation, UUID orderOperation,
+            List<UUID> commitmentOperations) {
+        public PurchaseClaim { commitmentOperations = List.copyOf(commitmentOperations); }
+    }
+
+    public static final class PurchaseDispatchAuthorization {
+        private final PurchaseClaim claim;
+        private boolean used;
+
+        private PurchaseDispatchAuthorization(PurchaseClaim claim) {
+            this.claim = claim;
+        }
+
+        synchronized boolean consume(PurchaseClaim exact) {
+            if (used || !claim.equals(exact)) return false;
+            used = true;
+            return true;
+        }
+    }
+
+    @FunctionalInterface
+    public interface PurchaseAuthority {
+        boolean permits(PurchaseIntent intent);
+    }
+
+    @FunctionalInterface
+    public interface FinalCommercial {
+        FinalTerms observe(Attempt attempt);
+    }
+
     public interface Store {
         Optional<Attempt> initiated(Context scope, UUID operation);
         Optional<Attempt> active(Context scope);
         Optional<Attempt> find(Context scope, UUID id);
         boolean insert(Attempt attempt);
         boolean update(Attempt attempt);
+        Optional<PurchaseClaim> claim(Context context, UUID checkout);
+        boolean insertClaim(PurchaseClaim claim);
+        boolean startDispatch(PurchaseClaim claim);
+        boolean dispatchStarted(PurchaseClaim claim);
     }
     public interface Observations {
         Optional<Cart> cart(Context scope);
@@ -96,6 +150,57 @@ public final class ControlledCheckout {
 
     // The isolated runtime has a single coordinator. Durable revision checks remain
     // authoritative for local writes; no database transaction spans another owner's call.
+    public synchronized PurchaseClaim claim(PurchaseIntent intent, PurchaseAuthority authority, FinalCommercial pricing) {
+        if (!authority.permits(intent)) throw new Absent();
+        var existing = store.claim(intent.context(), intent.checkout());
+        if (existing.isPresent()) {
+            if (!existing.get().intent().equals(intent)) throw new Conflict();
+            return existing.get();
+        }
+        Attempt snapshot = inspect(intent.context(), intent.checkout());
+        requireCurrentPurchaseEvidence(intent, snapshot, pricing);
+        var claim = new PurchaseClaim(intent, snapshot, UUID.randomUUID(), UUID.randomUUID(),
+                snapshot.lines().stream().map(line -> UUID.randomUUID()).toList());
+        if (!store.insertClaim(claim)) throw new Conflict();
+        return claim;
+    }
+
+    public Optional<PurchaseClaim> observePurchase(Context scope, UUID checkout, UUID originalOperation) {
+        return store.claim(scope, checkout).filter(claim -> claim.intent().operation().equals(originalOperation));
+    }
+
+    public Optional<PurchaseDispatchAuthorization> authorizePurchaseDispatch(PurchaseClaim claim,
+            PurchaseAuthority authority, FinalCommercial pricing) {
+        return beginPurchaseDispatch(claim, authority, pricing)
+                ? Optional.of(new PurchaseDispatchAuthorization(claim)) : Optional.empty();
+    }
+
+    /** True only for the first authorized dispatch. A replay must observe its original Payment operation. */
+    public synchronized boolean beginPurchaseDispatch(PurchaseClaim claim, PurchaseAuthority authority,
+            FinalCommercial pricing) {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Checkout dispatch requires an owner-local commit");
+        }
+        var intent = claim.intent();
+        if (!authority.permits(intent)) throw new Absent();
+        var exact = store.claim(intent.context(), intent.checkout()).filter(claim::equals).orElseThrow(Conflict::new);
+        if (store.dispatchStarted(exact)) return false;
+        var current = store.find(intent.context(), intent.checkout()).filter(exact.snapshot()::equals)
+                .orElseThrow(Conflict::new);
+        requireCurrentPurchaseEvidence(intent, current, pricing);
+        return store.startDispatch(exact);
+    }
+
+    private void requireCurrentPurchaseEvidence(PurchaseIntent intent, Attempt attempt, FinalCommercial pricing) {
+        if (attempt.status() != Status.READY || attempt.revision() != intent.revision()) throw new Conflict();
+        var rechecked = current(attempt);
+        if (rechecked.failure() != null || !attempt.lines().equals(rechecked.lines())
+                || !intent.acknowledged().equals(pricing.observe(attempt))) throw new Conflict();
+        for (Line line : attempt.lines()) {
+            if (inventory.observe(attempt, line).state() != HoldState.ACTIVE) throw new Conflict();
+        }
+    }
+
     public synchronized Attempt initiate(Context scope, UUID operation, long expectedCartRevision) {
         Objects.requireNonNull(operation);
         var repeated = store.initiated(scope, operation);
@@ -130,6 +235,7 @@ public final class ControlledCheckout {
 
     public synchronized Attempt inspect(Context scope, UUID id) {
         Attempt attempt = store.find(scope, id).orElseThrow(Absent::new);
+        if (store.claim(scope, id).isPresent()) throw new Conflict();
         if (attempt.terminal()) return attempt;
         if (attempt.status() == Status.RECOVERY_REQUIRED) return cleanup(attempt);
         var observed = current(attempt);
@@ -160,6 +266,7 @@ public final class ControlledCheckout {
 
     public synchronized Attempt cancel(Context scope, UUID id, long revision) {
         Attempt attempt = store.find(scope, id).orElseThrow(Absent::new);
+        if (store.claim(scope, id).isPresent()) throw new Conflict();
         if ((attempt.terminal() || attempt.status() == Status.RECOVERY_REQUIRED)
                 && attempt.reason() != Reason.CUSTOMER_CANCELLED) throw new Conflict();
         if (attempt.terminal()) return attempt;

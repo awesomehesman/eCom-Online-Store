@@ -67,6 +67,99 @@ The [Gradle 8.14.7 release notes](https://docs.gradle.org/8.14.7/release-notes.h
 - Binary distribution ZIP: `903bfc4bc7622323124054c10f509246212a1902948bdaf26c379cca8735e856`
 - Wrapper JAR: `ad16bca46cb71bb5887c546860d93992aeee35c1fdaf4a242b0a612375d937e0`
 
+## Prospective Gradle 8.14.8 Amendment
+
+On 2026-12-03 the project founder, acting in the recorded internal
+Engineering and Security capacities, supplied **CONFIRM WITH CONDITIONS**
+for admission of the exact Gradle 8.14.8 release. The conditions cover
+publisher integrity, Wrapper configuration and Java 21 compatibility,
+release and licensing assessment, PR #331 evidence, unchanged dependency
+controls, governed backend acceptance and any mandatory independent or
+specialist review. The disposition authorizes prospective admission and
+governance synchronization when its conditions are satisfied.
+
+[PR #331](https://github.com/awesomehesman/eCom-Online-Store/pull/331)
+integrated the Wrapper update at merge `c0954d4`. Its
+[baseline job](https://github.com/awesomehesman/eCom-Online-Store/actions/runs/45999562848/job/140507427710)
+passed Java/Gradle checks, strict backend checks, lock comparison and
+ordinary JAR reproducibility. Its
+[dependency review](https://github.com/awesomehesman/eCom-Online-Store/actions/runs/45999562848/job/140507428108)
+also passed. No submitted review, review thread or issue comment was found
+that supplies exact-version admission for that integration. This amendment
+records the December disposition and leaves the November integration history intact.
+
+### Verified candidate evidence
+
+- Downloaded binary distribution SHA-256:
+  `94da89692fc3ca6d2d0ce6bb48548762ea0f1897ba444286f5c7f3759c7af651`.
+  The downloaded bytes and committed distribution pin match the
+  [publisher checksum](https://gradle.org/release-checksums/#8.14.8).
+  The committed HTTPS Wrapper URL selects the exact `8.14.8-bin` distribution
+  and enables distribution URL validation.
+- Committed Wrapper JAR SHA-256:
+  `ad16bca46cb71bb5887c546860d93992aeee35c1fdaf4a242b0a612375d937e0`.
+  It matches the [publisher checksum](https://gradle.org/release-checksums/#8.14.8).
+  The Wrapper reported Gradle 8.14.8, build revision
+  `cae48f4cf1f3842a710dd1d62b51cca6c283f996`, on Temurin 21.0.6+7.
+- The [8.14.8 release notes](https://docs.gradle.org/8.14.8/release-notes.html)
+  identify four high-severity fixes, covering SFTP host verification
+  ([GHSA-4mf6-7pm2-6wm8](https://github.com/gradle/gradle/security/advisories/GHSA-4mf6-7pm2-6wm8)),
+  transitive SNAPSHOT verification
+  ([GHSA-7f7r-77ff-fr6f](https://github.com/gradle/gradle/security/advisories/GHSA-7f7r-77ff-fr6f)),
+  TestKit temporary-directory handling
+  ([GHSA-99wf-vhq9-wm2x](https://github.com/gradle/gradle/security/advisories/GHSA-99wf-vhq9-wm2x))
+  and daemon registry file visibility
+  ([GHSA-35pj-rg5r-8rpv](https://github.com/gradle/gradle/security/advisories/GHSA-35pj-rg5r-8rpv)).
+  No SFTP repository, SNAPSHOT lock entry or declared TestKit usage was
+  found in the inspected build configuration. Daemon registry handling is
+  relevant to the build host. This is a scoped exposure assessment.
+- The verified distribution contains Apache License 2.0 and a distribution
+  NOTICE with third-party attributions. Retain the applicable license and
+  notices if the distribution or its components are redistributed. This
+  admission concerns the build tool and supplies no production distribution
+  or qualified licensing disposition. Gradle publishes 8.14.8 as a
+  [maintenance-only release line](https://gradle.org/releases/).
+- At `dc68b11cfcfa45fae1c71b6c5c19b345624cd24f`,
+  `./gradlew --offline --no-daemon --dependency-verification=strict clean check bootJar`
+  passed on Java 21. Results were 894 unit and architecture tests and
+  436 integration tests, with zero failures, errors or skips.
+- In a temporary copy of the same committed backend, strict offline
+  `dependencies --write-locks` reproduced the committed lockfile byte for
+  byte. Two strict offline `clean jar` runs produced byte-identical ordinary
+  JARs, SHA-256
+  `b660e5619f59e42346c4565358ee3636adb443c3853026212041f2de3bb4544b`.
+  The working-tree build configuration, dependency lock, verification
+  metadata and Wrapper files were preserved.
+
+### Admission deferred for PRODUCT-05
+
+Gradle 8.14.7 remains the effective release. Restore the exact Wrapper
+admitted through [PR #324](https://github.com/awesomehesman/eCom-Online-Store/pull/324)
+from commit `8d00ca6`, retaining the existing strict dependency verification
+and lock state. This action preserves the prospective 8.14.8 disposition and
+candidate evidence above as history. Merging PRODUCT-05 does not admit 8.14.8.
+A later, separately authorized baseline change must record applicable review,
+required checks, authorized integration and prospective effectiveness.
+
+#### Controlled build security triage
+
+[GHSA-35pj-rg5r-8rpv](https://github.com/gradle/gradle/security/advisories/GHSA-35pj-rg5r-8rpv)
+affects 8.14.7 on build hosts where another local user can reach the daemon
+registry during creation. Use the publisher's owner-only Gradle user-home
+mitigation in a fresh private directory. Offline execution and
+`--no-daemon` alone do not establish that isolation. Shared or uncontrolled
+build environments remain outside this assessment and require their own
+mitigation evidence before reliance.
+
+The frozen repository configuration uses HTTPS Maven repositories, contains
+no SNAPSHOT lock entries, and declares no Gradle TestKit dependency. These
+facts bound the exposure to the other three advisories listed above for the
+controlled offline build. Reassess if repository transports, lock state,
+TestKit usage or build-host isolation change. Under Security Standards
+§§26 and 38 this is a scope-specific mitigation and reachability assessment.
+The advisories remain applicable to the affected Gradle versions and this
+record grants no Security Exception, risk acceptance or production release.
+
 ## Alternatives Considered
 
 ### Maven 3.9.x

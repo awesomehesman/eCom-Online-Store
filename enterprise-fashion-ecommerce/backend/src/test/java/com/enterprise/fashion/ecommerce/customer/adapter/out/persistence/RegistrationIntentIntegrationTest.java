@@ -288,7 +288,7 @@ class RegistrationIntentIntegrationTest {
     @Test
     void cleanMigrationAndDatabaseDeadlineConstraintAreEffective() {
         flyway.validate();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("25");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("29");
         assertThatThrownBy(() -> JdbcClient.create(dataSource).sql("""
                 INSERT INTO customer.registration_intent
                     (intent_id, protected_scope, idempotency_key, accepted_at, binding_expires_at) VALUES
@@ -309,7 +309,7 @@ class RegistrationIntentIntegrationTest {
         jdbc.sql("INSERT INTO customer.account_relationship VALUES (:customer, :account)")
                 .param("customer", UUID.randomUUID()).param("account", UUID.randomUUID()).update();
         var upgrade = Flyway.configure().dataSource(source).load();
-        assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(7); // V19–V25
+        assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(11); // V19–V29
         upgrade.validate();
         assertThat(jdbc.sql("SELECT count(*) FROM customer.account_relationship").query(Long.class).single()).isOne();
         assertThat(intents(new DataSourceTransactionManager(source)).accept(scope, key)).isInstanceOf(Outcome.Accepted.class);

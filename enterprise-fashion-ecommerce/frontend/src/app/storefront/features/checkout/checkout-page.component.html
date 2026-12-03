@@ -1,17 +1,17 @@
 <a routerLink="/cart">Return to Cart</a>
 <h1>Controlled Checkout</h1>
-<p>Base Prices are observations. This demo establishes no payable total or purchase permission.</p>
+<p>Base Prices are observations. Review the separately authorized amount when controlled purchase is available.</p>
 <p role="status" aria-atomic="true">{{ message() }}</p>
 @if (cart.status() === 'concealed' || cart.status() === 'error') {
   <p>Checkout requires an authorized controlled Cart.</p>
 }
-@if (cart.snapshot(); as current) {
+@if (!currentPurchase() && cart.snapshot(); as current) {
   <button type="button" (click)="observe()" [disabled]="waiting()">Check current Checkout</button>
   @if (!attempt() && !uncertain() && current.items.length > 0) {
     <button type="button" (click)="begin()" [disabled]="waiting() || !!cart.uncertain()">Begin Checkout</button>
   }
 }
-@if (attempt(); as observed) {
+@if (!currentPurchase() && attempt(); as observed) {
   <ul>
     @for (line of observed.lines; track line.productId + '/' + line.variantId) {
       <li>Product {{ line.productId }}, Variant {{ line.variantId }}, intended quantity {{ line.quantity }}.
@@ -27,4 +27,34 @@
   } @else if (observed.status !== 'RECOVERY_REQUIRED') {
     <button type="button" (click)="cancel(observed)">Cancel Checkout</button>
   }
+}
+
+
+@if (purchaseOffer(); as offer) {
+  <h2>Final commercial review</h2>
+  <p>Controlled synthetic purchase. No real money is processed.</p>
+  <p>Payable amount {{ offer.commercial.currency }} {{ offer.commercial.amount }}</p>
+  <p>Synthetic tax and delivery charges are both ZAR 0.00. Discounts, promotions and vouchers do not apply to this fixture.</p>
+  <button type="button" (click)="submitPurchase()" [disabled]="purchaseBusy()">Acknowledge total and submit synthetic Payment</button>
+}
+@if (currentPurchase()) {
+  <h2>Controlled purchase outcome</h2>
+  <p role="status" aria-atomic="true">
+    @if (purchaseBusy()) {
+      Checking purchase…
+    } @else {
+      @switch (outcome()?.outcome) {
+        @case ('CONFIRMED') { Order confirmed. }
+        @case ('DECLINED') { Synthetic Payment declined. }
+        @case ('FAILED') { Synthetic Payment failed. }
+        @case ('PENDING') { Synthetic Payment pending. }
+        @default { Purchase outcome could not be confirmed. Check the original purchase. }
+      }
+    }
+  </p>
+  @if (outcome(); as result) {
+    <p>Payable amount {{ result.currency }} {{ result.amount }}</p>
+    @if (result.orderId) { <p>Order reference {{ result.orderId }}</p> }
+  }
+  <button type="button" (click)="recoverPurchase()" [disabled]="purchaseBusy()">Check original purchase</button>
 }

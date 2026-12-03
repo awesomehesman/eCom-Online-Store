@@ -4,6 +4,7 @@ import { provideRouter } from '@angular/router';
 import { of, Subject } from 'rxjs';
 import { CartClient, CartSnapshot } from '../../../data-access/cart/cart-client';
 import { CheckoutClient, Attempt } from '../../../data-access/checkout/checkout-client';
+import { PaymentClient } from '../../../data-access/payment/payment-client';
 import { CheckoutPageComponent } from './checkout-page.component';
 
 describe('Controlled Checkout page', () => {
@@ -18,6 +19,7 @@ describe('Controlled Checkout page', () => {
       provideRouter([]),
       {provide: CartClient, useValue: {snapshot, status, refresh: () => {}, uncertain: () => null}},
       {provide: CheckoutClient, useValue: {execute}},
+      {provide: PaymentClient, useValue: {execute: () => of(undefined)}},
     ]});
     const fixture = TestBed.createComponent(CheckoutPageComponent);
     fixture.detectChanges();
@@ -58,6 +60,7 @@ describe('Controlled Checkout page', () => {
         {provide: CartClient, useValue: {snapshot: signal({cartId, revision: 1, items: []}),
           status: signal('ready'), refresh: () => {}, uncertain: () => null}},
         {provide: CheckoutClient, useValue: {execute}},
+      {provide: PaymentClient, useValue: {execute: () => of(undefined)}},
       ]});
       const fixture = TestBed.createComponent(CheckoutPageComponent);
       const root: HTMLElement = fixture.nativeElement;

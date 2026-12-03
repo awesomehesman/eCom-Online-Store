@@ -46,7 +46,7 @@ try {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const path = decodeURIComponent(new URL(req.url, 'https://127.0.0.1').pathname);
-      const cart = path === '/api/v1/checkout' || /^\/api\/v1\/cart(?:\/(?:bootstrap|operations|reconcile))?$/.test(path);
+      const cart = path === '/api/v1/checkout' || path === '/api/v1/purchase' || /^\/api\/v1\/cart(?:\/(?:bootstrap|operations|reconcile))?$/.test(path);
       if (req.method !== 'GET' && !(cart && req.method === 'POST')) { res.writeHead(405).end(); return; }
       if (cart || path === '/api/v1/products' || path.startsWith('/api/v1/products/')) {
         if (req.method === 'POST' && !/^[1-9]\d{0,3}$/.test(req.headers['content-length'] ?? '')) {
@@ -69,7 +69,7 @@ try {
         req.pipe(call);
         return;
       }
-      const media = /^\/demo-media\/(demo-(?:coat|scarf)-art-[0-2]\.png)$/.exec(path);
+      const media = /^\/demo-media\/(demo-(?:coat|scarf|purchase)-art-[0-2]\.png)$/.exec(path);
       const file = media ? join(state, media[1]) : resolve(root, '.' + (extname(path) ? path : '/index.html'));
       if (!media && !file.startsWith(root + '/')) { res.writeHead(404).end(); return; }
       if (!(await stat(file)).isFile()) { res.writeHead(404).end(); return; }
@@ -90,7 +90,7 @@ try {
   // Only toolchain and local Docker discovery reach the test worker. In particular,
   // inherited Spring, datasource and Flyway overrides cannot select another database.
   const localTools = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-    ['PATH', 'HOME', 'JAVA_HOME', 'TMPDIR', 'GRADLE_USER_HOME'].includes(name)));
+    ['PATH', 'HOME', 'JAVA_HOME', 'TMPDIR', 'GRADLE_USER_HOME', 'COMMERCIAL_PURCHASE_SCENARIO'].includes(name)));
   backend = run('./gradlew', ['--offline', '--no-daemon', '--dependency-verification=strict', 'commercialDemo'], {
     cwd: resolve(frontend, '../backend'), detached: true,
     env: { ...localTools, COMMERCIAL_CART_SECRET: cartSecret, COMMERCIAL_CART_BOOTSTRAP_LIFETIME: cartBootstrapLifetime, COMMERCIAL_DEMO_STATE: state, COMMERCIAL_DEMO_PORT: String(server.address().port) },

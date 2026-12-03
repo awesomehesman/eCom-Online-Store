@@ -1,6 +1,17 @@
 package com.enterprise.fashion.ecommerce.product.adapter.in.web;
 
 import java.awt.image.BufferedImage;
+import com.enterprise.fashion.ecommerce.payment.domain.model.Payment;
+import com.enterprise.fashion.ecommerce.payment.application.usecase.ExecutePayment;
+import com.enterprise.fashion.ecommerce.payment.adapter.out.synthetic.DurableSyntheticPaymentAdapter;
+import com.enterprise.fashion.ecommerce.payment.adapter.out.synthetic.SyntheticPaymentAdapter;
+import com.enterprise.fashion.ecommerce.payment.adapter.out.persistence.PaymentJdbcAdapter;
+import com.enterprise.fashion.ecommerce.order.domain.model.Order;
+import com.enterprise.fashion.ecommerce.order.application.usecase.ConfirmOrder;
+import com.enterprise.fashion.ecommerce.order.application.usecase.CreateOrder;
+import com.enterprise.fashion.ecommerce.order.adapter.out.persistence.OrderJdbcAdapter;
+import com.enterprise.fashion.ecommerce.pricing.application.usecase.ManageVariantBasePrice.PriceState;
+import com.enterprise.fashion.ecommerce.pricing.application.api.ControlledFinalPrice;
 import com.enterprise.fashion.ecommerce.cart.adapter.out.PostgresControlledCart;
 import com.enterprise.fashion.ecommerce.cart.application.ControlledCart;
 import com.enterprise.fashion.ecommerce.checkout.application.ControlledCheckout;
@@ -19,6 +30,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -29,6 +41,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.imageio.ImageIO;
 
+import com.enterprise.fashion.ecommerce.inventory.application.usecase.ManageInventoryCommitments;
+import com.enterprise.fashion.ecommerce.inventory.application.api.ControlledInventoryCommitment;
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.StockInitializationAuthority.ApprovalRequirement;
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.StockInitializationAuthority.Currentness;
 import com.enterprise.fashion.ecommerce.inventory.application.usecase.RecoverStockReservation;
@@ -181,8 +195,39 @@ class ControlledProductPublicationIntegrationTest {
                 .path("availability").asText()).isEqualTo("NOT_ESTABLISHED");
         Files.writeString(state.resolve("backend.tmp"), Integer.toString(backendPort));
         Files.move(state.resolve("backend.tmp"), state.resolve("backend-port"), StandardCopyOption.ATOMIC_MOVE);
+        var purchaseProduct = new ProductId("demo-purchase");
+        var purchaseVariant = new ProductVariantId("demo-purchase-one");
         long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(60);
         while (!Files.exists(state.resolve("stop")) && System.nanoTime() < deadline) {
+            if (Files.deleteIfExists(state.resolve("prepare-demo-purchase"))) {
+                var product = demoProduct(state, storefrontPort, purchaseProduct.value(), "Purchase Fixture Scarf", false);
+                publish(product);
+                commercial.price(purchaseProduct, purchaseVariant, BasePriceAuthorizationPort.Action.INITIALIZE, null, "125.50");
+                commercial.stock(purchaseProduct, purchaseVariant);
+                Files.writeString(state.resolve("purchase-prepared"), "");
+            }
+            if (Files.deleteIfExists(state.resolve("verify-demo-purchase"))) {
+                String scenario = System.getenv().getOrDefault("COMMERCIAL_PURCHASE_SCENARIO", "SUCCESS");
+                boolean successful = scenario.equals("SUCCESS");
+                boolean expiredAfterPayment = scenario.equals("POST_PAYMENT_EXPIRED");
+                long confirmed = successful ? 1 : 0;
+                assertThat(jdbc.sql("""
+                        SELECT count(*) FROM "order".purchase_order o JOIN "order".order_line l ON l.order_id = o.order_id
+                        WHERE o.status = 'CONFIRMED' AND l.variant_reference = :variant
+                        """).param("variant", purchaseVariant.value()).query(Long.class).single()).isEqualTo(confirmed);
+                assertThat(jdbc.sql("""
+                        SELECT count(*) FROM payment.payment_attempt p JOIN fixture_payment.effect e ON e.operation_id = p.operation_id
+                        WHERE p.status IN ('CONFIRMED', 'DECLINED', 'PENDING')
+                        """).query(Long.class).single()).isEqualTo(1);
+                assertThat(jdbc.sql("SELECT count(*) FROM inventory.stock_commitment WHERE variant_reference = :variant")
+                        .param("variant", purchaseVariant.value()).query(Long.class).single()).isEqualTo(confirmed);
+                var resource = new Stock.Resource(new InventoryResourceReference(purchaseProduct.value(), purchaseVariant.value()),
+                        CommercialFixture.LOCATION);
+                assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(expiredAfterPayment ? 20 : 19);
+                assertThat(jdbc.sql("SELECT count(*) FROM payment.financial_transaction")
+                        .query(Long.class).single()).isEqualTo(successful || expiredAfterPayment ? 1 : 0);
+                Files.writeString(state.resolve("purchase-verified"), "");
+            }
             if (Files.deleteIfExists(state.resolve("withdraw-demo-scarf"))) {
                 var withdrawal = command(scarf);
                 authority.grant(withdrawal, Action.WITHDRAW, scarfAcceptance.operation());
@@ -289,7 +334,7 @@ class ControlledProductPublicationIntegrationTest {
                 POSTGRESQL.getUsername(), POSTGRESQL.getPassword());
         org.flywaydb.core.Flyway.configure().dataSource(source).target("24").load().migrate();
         var upgrade = org.flywaydb.core.Flyway.configure().dataSource(source).load();
-        assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(1);
+        assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(5); // V25 through V29
         upgrade.validate();
         assertThat(JdbcClient.create(source).sql("SELECT count(*) FROM checkout.attempt_revision").query(Long.class).single())
                 .isZero();
@@ -621,6 +666,597 @@ class ControlledProductPublicationIntegrationTest {
         assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(20);
         assertThat(jdbc.sql("SELECT action FROM inventory.reservation_operation WHERE variant_reference = :variant")
                 .param("variant", variant.value()).query(String.class).list()).containsExactlyInAnyOrder("RESERVE", "RELEASE");
+    }
+
+    @Test
+    void checkoutClaimsOnlyExactAcknowledgedFinalEvidenceAndReplaysOriginalDispatch() throws Exception {
+        var product = fixture("controlled-z-checkout-purchase-claim");
+        publish(product);
+        var variant = product.variants().getFirst().id();
+        var resource = commercial.stock(product.id(), variant);
+        commercial.price(product.id(), variant, BasePriceAuthorizationPort.Action.INITIALIZE, null, "90");
+        var owner = new Owner(UUID.randomUUID());
+        var cart = controlledCart(jdbc, transactionManager, catalogue);
+        var persisted = cart.provision(owner);
+        var subject = new ControlledCart.Subject(product.id().value(), variant.value());
+        assertThat(cart.mutate(owner, cartIntent(0, ControlledCart.Action.ADD, subject, 2))).isEqualTo(Outcome.COMMITTED);
+        var scope = new ControlledCheckout.Context(owner.id(), persisted.cartId());
+        var checkout = new CheckoutFixture(jdbc, transactionManager, json, catalogue, commercial).checkout;
+        var initial = checkout.initiate(scope, UUID.randomUUID(), 1);
+        var quoted = checkout.inspect(scope, initial.id());
+        var ready = checkout.acknowledge(scope, quoted.id(), quoted.revision(), quoted.quote());
+        var pricing = new ControlledFinalPrice(exact -> {
+            var observed = commercial.pricing.observeCurrent(new Subject(exact.product(), exact.variant()));
+            var productRevision = catalogue.checkoutEligibility(new ProductId(exact.product()), new ProductVariantId(exact.variant()));
+            return productRevision.isPresent() && observed.state() == PriceState.PRESENT
+                    ? new ControlledFinalPrice.CurrentBasePrice(exact, productRevision.orElseThrow(), observed.price().revision(),
+                            observed.price().money().amount()) : null;
+        });
+        var priced = pricing.calculate(List.of(new ControlledFinalPrice.Item(
+                new ControlledFinalPrice.Subject(subject.productId(), subject.variantId()), 2)),
+                new ControlledFinalPrice.Delivery(true, "isolated-delivery-v1"));
+        assertThat(priced.payable()).isEqualTo(new java.math.BigDecimal("180.00"));
+        var terms = new ControlledCheckout.FinalTerms(priced.policy(), priced.currency(), priced.payable(),
+                json.writeValueAsString(priced));
+        var newer = new ControlledCheckout.FinalTerms(terms.policy(), terms.currency(), terms.payable(), "pricing-evidence-v2");
+        var intent = new ControlledCheckout.PurchaseIntent(scope, ready.id(), ready.revision(), UUID.randomUUID(), terms);
+        assertThatThrownBy(() -> checkout.claim(intent, ignored -> false, ignored -> terms))
+                .isInstanceOf(ControlledCheckout.Absent.class);
+        assertThatThrownBy(() -> checkout.claim(intent, intent::equals, ignored -> newer))
+                .isInstanceOf(ControlledCheckout.Conflict.class);
+        ControlledCheckout.PurchaseClaim claim;
+        var start = new CountDownLatch(1);
+        try (var callers = Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<ControlledCheckout.PurchaseClaim> submit = () -> {
+                await(start);
+                return checkout.claim(intent, intent::equals, ignored -> terms);
+            };
+            var first = callers.submit(submit);
+            var second = callers.submit(submit);
+            start.countDown();
+            claim = first.get(10, TimeUnit.SECONDS);
+            assertThat(second.get(10, TimeUnit.SECONDS)).isEqualTo(claim);
+        }
+        assertThat(checkout.claim(intent, intent::equals, ignored -> null)).isEqualTo(claim);
+        assertThatThrownBy(() -> checkout.cancel(scope, ready.id(), ready.revision()))
+                .isInstanceOf(ControlledCheckout.Conflict.class);
+        assertThatThrownBy(() -> checkout.claim(new ControlledCheckout.PurchaseIntent(scope, ready.id(),
+                ready.revision(), UUID.randomUUID(), terms), ignored -> true, ignored -> terms))
+                .isInstanceOf(ControlledCheckout.Conflict.class);
+        assertThatThrownBy(() -> checkout.beginPurchaseDispatch(claim, intent::equals, ignored -> newer))
+                .isInstanceOf(ControlledCheckout.Conflict.class);
+        assertThat(checkout.beginPurchaseDispatch(claim, intent::equals, ignored -> terms)).isTrue();
+
+        var rebuilt = new CheckoutFixture(jdbc, transactionManager, json, catalogue, commercial).checkout;
+        assertThat(rebuilt.claim(intent, intent::equals, ignored -> null)).isEqualTo(claim);
+        assertThat(rebuilt.beginPurchaseDispatch(claim, intent::equals, ignored -> null)).isFalse();
+        assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(18);
+        assertThat(cart.read(owner).revision()).isEqualTo(1);
+        assertThat(jdbc.sql("SELECT count(*) FROM checkout.purchase_dispatch WHERE operation_id = :id")
+                .param("id", intent.operation()).query(Long.class).single()).isEqualTo(1);
+
+        var tx = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        var paymentStore = new PaymentJdbcAdapter(jdbc, tx, json);
+        var synthetic = new DurableSyntheticPaymentAdapter(jdbc, tx,
+                DurableSyntheticPaymentAdapter.Scenario.LOST_ACKNOWLEDGEMENT);
+        var paymentIntent = new ExecutePayment.Intent(claim.paymentOperation(), owner.id(), ready.id(),
+                terms.payable(), terms.currency(), SyntheticPaymentAdapter.PROVIDER_ID, "success");
+        var executePayment = new ExecutePayment(paymentStore,
+                java.util.Map.of(SyntheticPaymentAdapter.PROVIDER_ID, synthetic),
+                bootstrapClock(commercial.time), tx, paymentIntent::equals);
+        assertThat(executePayment.execute(paymentIntent).outcome()).isEqualTo(ExecutePayment.Outcome.UNCERTAIN);
+        var recoveredPayment = new ExecutePayment(paymentStore, java.util.Map.of(SyntheticPaymentAdapter.PROVIDER_ID,
+                new DurableSyntheticPaymentAdapter(jdbc, tx, DurableSyntheticPaymentAdapter.Scenario.SUCCESS)),
+                bootstrapClock(commercial.time), tx, paymentIntent::equals);
+        var payment = recoveredPayment.execute(paymentIntent);
+        assertThat(payment.outcome()).isEqualTo(ExecutePayment.Outcome.CONFIRMED);
+        assertThat(jdbc.sql("SELECT count(*) FROM fixture_payment.effect WHERE operation_id = :id")
+                .param("id", claim.paymentOperation()).query(Long.class).single()).isEqualTo(1);
+
+        var orderStore = new OrderJdbcAdapter(jdbc, tx, json);
+        var held = ready.lines().getFirst();
+        var pricedLine = priced.lines().getFirst();
+        var orderIntent = new CreateOrder.Intent(claim.orderOperation(), owner.id(), ready.id(), persisted.cartId(),
+                ready.cartRevision(), ready.quote(), List.of(new CreateOrder.LineIntent(subject.productId(),
+                        subject.variantId(), 2, pricedLine.unitPrice(), pricedLine.productEvidence(),
+                        pricedLine.priceEvidence(), held.reservation())));
+        var createOrder = new CreateOrder(orderStore, bootstrapClock(commercial.time), tx, exact ->
+                exact.equals(orderIntent) && recoveredPayment.observe(paymentIntent).payment().status() == Payment.Status.CONFIRMED);
+        var order = createOrder.execute(orderIntent).order();
+        assertThat(order.totalAmount()).isEqualTo(terms.payable());
+        var original = new Binding(held.reserveOperation(), held.reservation(), subject.productId(),
+                subject.variantId(), CommercialFixture.LOCATION, ready.id() + ":" + held.id(), 2, "checkout-reserve");
+        var inventoryBinding = new ControlledInventoryCommitment.Binding(claim.commitmentOperations().getFirst(),
+                original, order.orderId(), UUID.randomUUID());
+        var inventory = commitmentService(exact -> exact.binding().equals(inventoryBinding)
+                ? new ManageInventoryCommitments.Grant(exact, owner.id(), "fixture-purchase") : null);
+        var confirmIntent = new ConfirmOrder.Request(UUID.randomUUID(), order.orderId(), owner.id(),
+                payment.payment().paymentId(), claim.commitmentOperations());
+        var confirmOrder = new ConfirmOrder(new ConfirmOrder.Evidence() {
+            @Override public boolean permits(ConfirmOrder.Request exact) {
+                return confirmIntent.equals(exact);
+            }
+            @Override public java.util.Optional<ConfirmOrder.PaymentProof> payment(UUID id) {
+                return paymentStore.findById(id).map(found -> new ConfirmOrder.PaymentProof(found.paymentId(),
+                        found.checkoutId(), found.amount(), found.currency(), found.status() == Payment.Status.CONFIRMED));
+            }
+            @Override public java.util.Optional<ConfirmOrder.CommitmentProof> commitment(UUID operation) {
+                var outcome = inventory.execute(new ControlledInventoryCommitment.Request(
+                        ControlledInventoryCommitment.Action.OBSERVE, inventoryBinding, null));
+                return outcome == ControlledInventoryCommitment.Outcome.OUTSTANDING
+                        && operation.equals(inventoryBinding.conversionOperation())
+                        ? java.util.Optional.of(new ConfirmOrder.CommitmentProof(order.orderId(), 1, held.reservation(),
+                                operation, subject.productId(), subject.variantId(), 2, true))
+                        : java.util.Optional.empty();
+            }
+        }, orderStore, tx, bootstrapClock(commercial.time));
+        assertThat(confirmOrder.execute(confirmIntent)).isEmpty();
+        assertThat(inventory.execute(new ControlledInventoryCommitment.Request(
+                ControlledInventoryCommitment.Action.CONVERT, inventoryBinding, null)))
+                .isEqualTo(ControlledInventoryCommitment.Outcome.OUTSTANDING);
+        var confirmed = confirmOrder.execute(confirmIntent).orElseThrow();
+        assertThat(confirmed.status()).isEqualTo(Order.Status.CONFIRMED);
+        assertThat(confirmOrder.execute(confirmIntent).orElseThrow()).isEqualTo(confirmed);
+        assertThat(executePayment.execute(paymentIntent).outcome()).isEqualTo(ExecutePayment.Outcome.REPLAYED);
+        assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(18);
+    }
+
+    @Test
+    void dispatchClaimWithoutAuthorizationOnlyObserves() throws Exception {
+        var purchase = recoveryPurchase("dispatch-no-grant");
+        var runtime = recoveryRuntime();
+        var claim = purchase.prepareClaim(runtime);
+        assertThat(runtime.complete(claim, Optional.empty()).outcome()).isEqualTo("UNCERTAIN");
+        assertThat(purchase.observe(runtime).outcome()).isEqualTo("UNCERTAIN");
+        purchase.assertDispatchCounts(runtime, 0, 0, 0);
+        purchase.rejectReplacement(runtime);
+    }
+
+    @Test
+    void dispatchValidAuthorizationStartsExactlyOneAttempt() throws Exception {
+        var purchase = recoveryPurchase("dispatch-valid");
+        var runtime = recoveryRuntime();
+        var claim = purchase.prepareClaim(runtime);
+        var authorization = runtime.authorize(claim);
+        assertThat(authorization).isPresent();
+        assertThat(runtime.complete(claim, authorization).outcome()).isEqualTo("CONFIRMED");
+        assertThat(runtime.complete(claim, authorization).outcome()).isEqualTo("UNCERTAIN");
+        assertThat(purchase.observe(runtime).outcome()).isEqualTo("CONFIRMED");
+        purchase.assertDispatchCounts(runtime, 1, 1, 1);
+        purchase.assertLedgers(2, 1);
+    }
+
+    @Test
+    void dispatchConcurrentAcquisitionAllowsOnlyOneProviderInvocation() throws Exception {
+        var purchase = recoveryPurchase("dispatch-race");
+        var first = recoveryRuntime();
+        var second = recoveryRuntime();
+        var claim = purchase.prepareClaim(first);
+        var start = new CountDownLatch(1);
+        try (var callers = Executors.newFixedThreadPool(2)) {
+            var one = callers.submit(() -> { await(start); return first.authorize(claim); });
+            var two = callers.submit(() -> { await(start); return second.authorize(claim); });
+            start.countDown();
+            var firstGrant = one.get(10, TimeUnit.SECONDS);
+            var secondGrant = two.get(10, TimeUnit.SECONDS);
+            assertThat(firstGrant.isPresent()).isNotEqualTo(secondGrant.isPresent());
+            assertThat((firstGrant.isPresent() ? second : first).complete(claim, Optional.empty()).outcome())
+                    .isEqualTo("UNCERTAIN");
+            var winner = firstGrant.isPresent() ? first : second;
+            assertThat(winner.complete(claim, firstGrant.or(() -> secondGrant)).outcome()).isEqualTo("CONFIRMED");
+            purchase.assertDispatchCounts(winner, 1, 1, 1);
+            assertThat((firstGrant.isPresent() ? second : first).providerInvocations()).isZero();
+        }
+        purchase.assertLedgers(2, 1);
+    }
+
+    @Test
+    void dispatchMarkerWithoutAttemptStaysUnresolvedAfterReconstruction() throws Exception {
+        var purchase = recoveryPurchase("dispatch-interrupted");
+        var original = recoveryRuntime();
+        var claim = purchase.prepareClaim(original);
+        assertThat(original.authorize(claim)).isPresent();
+        var rebuilt = recoveryRuntime();
+        assertThat(rebuilt.authorize(claim)).isEmpty();
+        assertThat(purchase.observe(rebuilt).outcome()).isEqualTo("UNCERTAIN");
+        assertThat(rebuilt.submit(purchase.scope, purchase.ready.id(), purchase.ready.revision(),
+                purchase.operation, purchase.acknowledgement).outcome()).isEqualTo("UNCERTAIN");
+        purchase.assertDispatchCounts(original, 0, 0, 0);
+        purchase.assertDispatchCounts(rebuilt, 0, 0, 0);
+        assertThat(jdbc.sql("SELECT count(*) FROM checkout.purchase_dispatch WHERE operation_id = :id")
+                .param("id", purchase.operation).query(Long.class).single()).isEqualTo(1);
+        purchase.rejectReplacement(rebuilt);
+    }
+
+    @Test
+    void dispatchLostAcknowledgementRecoversOriginalWithoutInvokingProviderAgain() throws Exception {
+        var purchase = recoveryPurchase("dispatch-ack-lost");
+        var original = recoveryRuntime(DurableSyntheticPaymentAdapter.Scenario.LOST_ACKNOWLEDGEMENT,
+                new ControlledPurchaseFixture.RecoveryProbe() {});
+        assertThat(purchase.submit(original).outcome()).isEqualTo("UNCERTAIN");
+        purchase.assertDispatchCounts(original, 1, 1, 1);
+        var rebuilt = recoveryRuntime();
+        assertThat(purchase.observe(rebuilt).outcome()).isEqualTo("CONFIRMED");
+        purchase.assertDispatchCounts(rebuilt, 0, 1, 1);
+        purchase.assertLedgers(2, 1);
+    }
+
+    @Test
+    void dispatchSubstitutedAuthorizationOrCommercialEvidenceCannotReachProvider() throws Exception {
+        var purchase = recoveryPurchase("dispatch-substitution");
+        var runtime = recoveryRuntime();
+        var claim = purchase.prepareClaim(runtime);
+        var original = claim.intent();
+        var terms = original.acknowledged();
+        var substituted = new ControlledCheckout.FinalTerms(terms.policy(), terms.currency(), terms.payable(), "changed-commercial");
+        assertThatThrownBy(() -> purchase.checkout.authorizePurchaseDispatch(claim, original::equals, ignored -> substituted))
+                .isInstanceOf(ControlledCheckout.Conflict.class);
+        var authorization = runtime.authorize(claim);
+        assertThat(authorization).isPresent();
+        var changed = new ControlledCheckout.PurchaseClaim(original, claim.snapshot(), UUID.randomUUID(),
+                claim.orderOperation(), claim.commitmentOperations());
+        assertThat(runtime.complete(changed, authorization).outcome()).isEqualTo("UNCERTAIN");
+        purchase.assertDispatchCounts(runtime, 0, 0, 0);
+        assertThat(runtime.complete(claim, authorization).outcome()).isEqualTo("CONFIRMED");
+        purchase.assertDispatchCounts(runtime, 1, 1, 1);
+    }
+
+    @Test
+    void dispatchWithAmbientTransactionCannotStartPayment() throws Exception {
+        var purchase = recoveryPurchase("dispatch-ambient");
+        var runtime = recoveryRuntime();
+        var claim = purchase.prepareClaim(runtime);
+        var ambient = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        ambient.executeWithoutResult(status -> {
+            assertThatThrownBy(() -> runtime.authorize(claim)).isInstanceOf(IllegalStateException.class);
+            status.setRollbackOnly();
+        });
+        var authorization = runtime.authorize(claim);
+        assertThat(authorization).isPresent();
+        ambient.executeWithoutResult(status -> {
+            assertThat(runtime.complete(claim, authorization).outcome()).isEqualTo("UNCERTAIN");
+            purchase.assertDispatchCounts(runtime, 0, 0, 0);
+            status.setRollbackOnly();
+        });
+        assertThat(purchase.observe(recoveryRuntime()).outcome()).isEqualTo("UNCERTAIN");
+        purchase.assertDispatchCounts(runtime, 0, 0, 0);
+    }
+
+    @Test
+    void durablePurchaseReplaysConcurrentProviderEvidenceAndPreservesConfirmedHistory() throws Exception {
+        var purchase = recoveryPurchase("provider-replay");
+        var pending = DurableSyntheticPaymentAdapter.Scenario.PENDING;
+        var runtime = recoveryRuntime(pending, new ControlledPurchaseFixture.RecoveryProbe() {});
+        assertThat(purchase.submit(runtime).outcome()).isEqualTo("PENDING");
+        var evidence = purchase.providerEvidence();
+        assertThat(runtime.confirmPendingProviderEffect(purchase.scope, purchase.ready.id(), purchase.operation)).isTrue();
+        var start = new CountDownLatch(1);
+        var rebuilt = recoveryRuntime(pending, new ControlledPurchaseFixture.RecoveryProbe() {});
+        try (var callers = Executors.newFixedThreadPool(2)) {
+            var first = callers.submit(() -> { await(start); return purchase.deliver(runtime, evidence); });
+            var second = callers.submit(() -> { await(start); return purchase.deliver(rebuilt, evidence); });
+            start.countDown();
+            assertThat(List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(ExecutePayment.EvidenceDisposition.RECORDED,
+                            ExecutePayment.EvidenceDisposition.REPLAYED);
+        }
+        assertThat(purchase.deliver(rebuilt, evidence)).isEqualTo(ExecutePayment.EvidenceDisposition.REPLAYED);
+        var confirmed = purchase.observe(rebuilt);
+        assertThat(confirmed.outcome()).isEqualTo("CONFIRMED");
+        assertThat(purchase.deliver(rebuilt, evidence)).isEqualTo(ExecutePayment.EvidenceDisposition.REPLAYED);
+        assertThat(purchase.observe(rebuilt)).isEqualTo(confirmed);
+        assertThat(purchase.deliver(rebuilt, new ExecutePayment.ProviderEvidence(evidence.evidence(), evidence.payment(),
+                evidence.attempt(), evidence.operation(), evidence.reference(), evidence.amount(), evidence.currency(),
+                com.enterprise.fashion.ecommerce.payment.application.port.out.PaymentProviderPort.Outcome.DECLINED)))
+                .isEqualTo(ExecutePayment.EvidenceDisposition.CONFLICT);
+        assertThat(purchase.observe(rebuilt).outcome()).isEqualTo("UNCERTAIN");
+        purchase.assertLedgers(2, 1);
+        assertThat(jdbc.sql("SELECT count(*) FROM payment.payment_evidence WHERE payment_id = :payment AND evidence_type = 'PROVIDER_CALLBACK'")
+                .param("payment", evidence.payment()).query(Long.class).single()).isEqualTo(1);
+    }
+
+    @Test
+    void durablePurchaseRecordsProviderConflictsAndBlocksUnconfirmedProgress() throws Exception {
+        var purchase = recoveryPurchase("provider-conflict");
+        var runtime = recoveryRuntime(DurableSyntheticPaymentAdapter.Scenario.SUCCESS, new ControlledPurchaseFixture.RecoveryProbe() {
+            @Override public boolean beforeConversion(ControlledInventoryCommitment.Binding binding) { return false; }
+        });
+        assertThat(purchase.submit(runtime).outcome()).isEqualTo("UNCERTAIN");
+        var original = purchase.providerEvidence();
+        var outcome = original.outcome();
+        var variants = List.of(
+                new ExecutePayment.ProviderEvidence(UUID.randomUUID(), original.payment(), original.attempt(), original.operation(),
+                        original.reference(), original.amount().add(new BigDecimal("0.01")), "ZAR", outcome),
+                new ExecutePayment.ProviderEvidence(UUID.randomUUID(), original.payment(), original.attempt(), original.operation(),
+                        original.reference(), original.amount(), "USD", outcome),
+                new ExecutePayment.ProviderEvidence(UUID.randomUUID(), original.payment(), original.attempt(), original.operation(),
+                        "substituted", original.amount(), "ZAR", outcome),
+                new ExecutePayment.ProviderEvidence(UUID.randomUUID(), UUID.randomUUID(), original.attempt(), original.operation(),
+                        original.reference(), original.amount(), "ZAR", outcome),
+                new ExecutePayment.ProviderEvidence(UUID.randomUUID(), original.payment(), UUID.randomUUID(), original.operation(),
+                        original.reference(), original.amount(), "ZAR", outcome),
+                new ExecutePayment.ProviderEvidence(UUID.randomUUID(), original.payment(), original.attempt(), UUID.randomUUID(),
+                        original.reference(), original.amount(), "ZAR", outcome));
+        for (var evidence : variants) {
+            assertThat(purchase.deliver(runtime, evidence)).isEqualTo(ExecutePayment.EvidenceDisposition.CONFLICT);
+        }
+        assertThat(purchase.deliver(runtime, variants.getFirst())).isEqualTo(ExecutePayment.EvidenceDisposition.CONFLICT);
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM payment.payment_evidence WHERE payment_id = :payment
+                  AND provider_data->>'classification' = 'PROVIDER_EVIDENCE_CONFLICT'
+                """).param("payment", original.payment()).query(Long.class).single()).isEqualTo(6);
+        assertThat(purchase.observe(recoveryRuntime()).outcome()).isEqualTo("UNCERTAIN");
+        purchase.rejectReplacement(runtime);
+        purchase.assertLedgers(0, 0);
+    }
+
+    @Test
+    void durablePurchasePreservesSuccessfulPaymentWhenBothReservationsExpireBeforeConversion() throws Exception {
+        var purchase = recoveryPurchase("purchase-expiry");
+        var runtime = recoveryRuntime(DurableSyntheticPaymentAdapter.Scenario.SUCCESS, new ControlledPurchaseFixture.RecoveryProbe() {
+            @Override public void afterPayment(ControlledCheckout.PurchaseClaim claim) {
+                commercial.time.set(CommercialFixture.START.plus(CommercialFixture.HOLD));
+            }
+        });
+        try {
+            assertThat(purchase.submit(runtime).outcome()).isEqualTo("UNCERTAIN");
+            assertThat(purchase.observe(recoveryRuntime()).outcome()).isEqualTo("UNCERTAIN");
+            purchase.rejectReplacement(runtime);
+            purchase.assertLedgers(0, 0);
+            purchase.assertAvailability(20);
+        } finally {
+            commercial.time.set(CommercialFixture.START);
+        }
+    }
+
+    @Test
+    void durablePurchaseReconstructsPartialCommitmentsWithAndWithoutLostAcknowledgement() throws Exception {
+        for (boolean lostAcknowledgement : List.of(false, true)) {
+            var purchase = recoveryPurchase("commitment-" + lostAcknowledgement);
+            var runtime = recoveryRuntime(DurableSyntheticPaymentAdapter.Scenario.SUCCESS, new ControlledPurchaseFixture.RecoveryProbe() {
+                @Override public boolean beforeConversion(ControlledInventoryCommitment.Binding binding) {
+                    return lostAcknowledgement || !binding.conversionOperation().equals(purchase.claim().commitmentOperations().getLast());
+                }
+                @Override public boolean acknowledgeConversion(ControlledInventoryCommitment.Binding binding) {
+                    return !lostAcknowledgement || !binding.conversionOperation().equals(purchase.claim().commitmentOperations().getLast());
+                }
+            });
+            assertThat(purchase.submit(runtime).outcome()).isEqualTo("UNCERTAIN");
+            purchase.assertLedgers(lostAcknowledgement ? 2 : 1, 0);
+            purchase.assertAvailability(19);
+            purchase.rejectReplacement(runtime);
+            var rebuilt = recoveryRuntime();
+            var confirmed = purchase.observe(rebuilt);
+            assertThat(confirmed.outcome()).isEqualTo("CONFIRMED");
+            assertThat(purchase.observe(rebuilt)).isEqualTo(confirmed);
+            purchase.assertLedgers(2, 1);
+            purchase.assertAvailability(19);
+        }
+    }
+
+    @Test
+    void durablePurchaseRetainsFirstCommitmentWhenRemainingReservationExpires() throws Exception {
+        var purchase = recoveryPurchase("commitment-expired");
+        var runtime = recoveryRuntime(DurableSyntheticPaymentAdapter.Scenario.SUCCESS, new ControlledPurchaseFixture.RecoveryProbe() {
+            @Override public boolean beforeConversion(ControlledInventoryCommitment.Binding binding) {
+                return !binding.conversionOperation().equals(purchase.claim().commitmentOperations().getLast());
+            }
+        });
+        try {
+            assertThat(purchase.submit(runtime).outcome()).isEqualTo("UNCERTAIN");
+            purchase.assertLedgers(1, 0);
+            purchase.assertAvailability(19);
+            commercial.time.set(CommercialFixture.START.plus(CommercialFixture.HOLD));
+            assertThat(purchase.observe(recoveryRuntime()).outcome()).isEqualTo("UNCERTAIN");
+            purchase.rejectReplacement(runtime);
+            purchase.assertLedgers(1, 0);
+            assertThat(purchase.resources.stream().map(resource -> commercial.inventory.available(resource).quantity()))
+                    .containsExactlyInAnyOrder(19L, 20L);
+        } finally {
+            commercial.time.set(CommercialFixture.START);
+        }
+    }
+
+    private ControlledPurchaseFixture recoveryRuntime() {
+        return recoveryRuntime(DurableSyntheticPaymentAdapter.Scenario.SUCCESS, new ControlledPurchaseFixture.RecoveryProbe() {});
+    }
+
+    private ControlledPurchaseFixture recoveryRuntime(DurableSyntheticPaymentAdapter.Scenario scenario,
+            ControlledPurchaseFixture.RecoveryProbe probe) {
+        return new ControlledPurchaseFixture(new CheckoutFixture(jdbc, transactionManager, json, catalogue, commercial).checkout,
+                jdbc, transactionManager, json, catalogue, commercial, scenario, probe);
+    }
+
+    private RecoveryPurchase recoveryPurchase(String name) throws Exception {
+        var cart = controlledCart(jdbc, transactionManager, catalogue);
+        var owner = new Owner(UUID.randomUUID());
+        var persisted = cart.provision(owner);
+        var resources = new java.util.ArrayList<Stock.Resource>();
+        long revision = 0;
+        for (String suffix : List.of("one", "two")) {
+            var product = fixture("recovery-" + name + "-" + suffix);
+            publish(product);
+            var variant = product.variants().getFirst().id();
+            resources.add(commercial.stock(product.id(), variant));
+            commercial.price(product.id(), variant, BasePriceAuthorizationPort.Action.INITIALIZE, null, "12.50");
+            assertThat(cart.mutate(owner, cartIntent(revision++, ControlledCart.Action.ADD,
+                    new ControlledCart.Subject(product.id().value(), variant.value()), 1))).isEqualTo(Outcome.COMMITTED);
+        }
+        var scope = new ControlledCheckout.Context(owner.id(), persisted.cartId());
+        var checkout = new CheckoutFixture(jdbc, transactionManager, json, catalogue, commercial).checkout;
+        var initial = checkout.initiate(scope, UUID.randomUUID(), revision);
+        var quoted = checkout.inspect(scope, initial.id());
+        var ready = checkout.acknowledge(scope, quoted.id(), quoted.revision(), quoted.quote());
+        return new RecoveryPurchase(scope, checkout, ready, UUID.randomUUID(), List.copyOf(resources));
+    }
+
+    private final class RecoveryPurchase {
+        final ControlledCheckout.Context scope;
+        final ControlledCheckout checkout;
+        final ControlledCheckout.Attempt ready;
+        final UUID operation;
+        final List<Stock.Resource> resources;
+        String acknowledgement;
+
+        RecoveryPurchase(ControlledCheckout.Context scope, ControlledCheckout checkout, ControlledCheckout.Attempt ready,
+                UUID operation, List<Stock.Resource> resources) {
+            this.scope = scope;
+            this.checkout = checkout;
+            this.ready = ready;
+            this.operation = operation;
+            this.resources = resources;
+        }
+
+        ControlledPurchaseFixture.Result submit(ControlledPurchaseFixture runtime) {
+            var review = runtime.review(scope, ready.id(), ready.revision());
+            acknowledgement = review.evidence();
+            assertThat(review.amount()).isEqualTo("25.00");
+            assertAvailability(19);
+            return runtime.submit(scope, ready.id(), ready.revision(), operation, acknowledgement);
+        }
+
+        ControlledCheckout.PurchaseClaim prepareClaim(ControlledPurchaseFixture runtime) {
+            acknowledgement = runtime.review(scope, ready.id(), ready.revision()).evidence();
+            return runtime.claimForDispatch(scope, ready.id(), ready.revision(), operation, acknowledgement);
+        }
+
+        void assertDispatchCounts(ControlledPurchaseFixture runtime, int invocations, long attempts, long effects) {
+            assertThat(runtime.providerInvocations()).isEqualTo(invocations);
+            assertThat(jdbc.sql("SELECT count(*) FROM payment.payment_attempt WHERE checkout_id = :id")
+                    .param("id", ready.id()).query(Long.class).single()).isEqualTo(attempts);
+            assertThat(jdbc.sql("SELECT count(*) FROM fixture_payment.effect WHERE checkout_id = :id")
+                    .param("id", ready.id()).query(Long.class).single()).isEqualTo(effects);
+        }
+
+        ControlledCheckout.PurchaseClaim claim() {
+            return checkout.observePurchase(scope, ready.id(), operation).orElseThrow();
+        }
+
+        ControlledPurchaseFixture.Result observe(ControlledPurchaseFixture runtime) {
+            return runtime.observe(scope, ready.id(), operation);
+        }
+
+        ExecutePayment.ProviderEvidence providerEvidence() {
+            return jdbc.sql("SELECT payment_id, attempt_id, amount, currency FROM payment.payment_attempt WHERE operation_id = :id")
+                    .param("id", claim().paymentOperation()).query((row, index) -> new ExecutePayment.ProviderEvidence(
+                            UUID.randomUUID(), row.getObject("payment_id", UUID.class), row.getObject("attempt_id", UUID.class),
+                            claim().paymentOperation(), "synthetic-" + claim().paymentOperation(), row.getBigDecimal("amount"),
+                            row.getString("currency"), com.enterprise.fashion.ecommerce.payment.application.port.out.PaymentProviderPort.Outcome.CONFIRMED))
+                    .single();
+        }
+
+        ExecutePayment.EvidenceDisposition deliver(ControlledPurchaseFixture runtime, ExecutePayment.ProviderEvidence evidence) {
+            return runtime.acceptProviderEvidence(scope, ready.id(), operation, evidence);
+        }
+
+        void assertAvailability(long expected) {
+            for (var resource : resources) assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(expected);
+        }
+
+        void rejectReplacement(ControlledPurchaseFixture runtime) {
+            assertThatThrownBy(() -> runtime.submit(scope, ready.id(), ready.revision(), UUID.randomUUID(), acknowledgement))
+                    .isInstanceOf(ControlledCheckout.Conflict.class);
+            assertThatThrownBy(() -> runtime.observe(new ControlledCheckout.Context(UUID.randomUUID(), scope.cart()),
+                    ready.id(), operation)).isInstanceOf(ControlledCheckout.Absent.class);
+            assertThatThrownBy(() -> runtime.observe(scope, ready.id(), UUID.randomUUID()))
+                    .isInstanceOf(ControlledCheckout.Absent.class);
+        }
+
+        void assertLedgers(int commitmentCount, long confirmed) {
+            var exact = claim();
+            assertThat(jdbc.sql("SELECT count(*) FROM checkout.purchase_claim WHERE operation_id = :id")
+                    .param("id", operation).query(Long.class).single()).isEqualTo(1);
+            assertThat(jdbc.sql("SELECT count(*) FROM checkout.purchase_dispatch WHERE operation_id = :id")
+                    .param("id", operation).query(Long.class).single()).isEqualTo(1);
+            assertThat(jdbc.sql("""
+                    SELECT count(*) FROM payment.payment_attempt a
+                      JOIN payment.financial_transaction t USING (payment_id, attempt_id, operation_id)
+                      JOIN fixture_payment.effect f USING (payment_id, operation_id)
+                     WHERE a.operation_id = :id AND a.status = 'CONFIRMED'
+                       AND a.amount = t.amount AND a.currency = t.currency AND f.outcome = 'CONFIRMED'
+                    """).param("id", exact.paymentOperation()).query(Long.class).single()).isEqualTo(1);
+            UUID order = jdbc.sql("SELECT order_id FROM \"order\".purchase_order WHERE checkout_id = :id")
+                    .param("id", ready.id()).query(UUID.class).single();
+            assertThat(jdbc.sql("SELECT reservation_id FROM \"order\".order_line WHERE order_id = :id ORDER BY line_number")
+                    .param("id", order).query(UUID.class).list()).containsExactlyElementsOf(
+                            exact.snapshot().lines().stream().map(ControlledCheckout.Line::reservation).toList());
+            assertThat(jdbc.sql("SELECT operation_id FROM inventory.stock_commitment WHERE order_id = :id")
+                    .param("id", order).query(UUID.class).list()).containsExactlyInAnyOrderElementsOf(
+                            exact.commitmentOperations().subList(0, commitmentCount));
+            assertThat(jdbc.sql("""
+                    SELECT count(*) FROM inventory.stock_commitment_release r
+                    JOIN inventory.stock_commitment c ON c.operation_id = r.commitment_operation
+                    WHERE c.order_id = :id
+                    """).param("id", order).query(Long.class).single()).isZero();
+            assertThat(jdbc.sql("SELECT count(*) FROM \"order\".committed_operation WHERE order_id = :id AND operation_type = 'CONFIRM'")
+                    .param("id", order).query(Long.class).single()).isEqualTo(confirmed);
+            assertThat(jdbc.sql("SELECT count(*) FROM \"order\".purchase_order WHERE order_id = :id AND status = 'CONFIRMED'")
+                    .param("id", order).query(Long.class).single()).isEqualTo(confirmed);
+        }
+    }
+
+    @Test
+    void checkoutConvertsExactStockOnceAndReleasesCommitmentWithoutRevivingReservation() throws Exception {
+        var product = fixture("controlled-z-checkout-stock-commitment");
+        publish(product);
+        var variant = product.variants().getFirst().id();
+        var resource = commercial.stock(product.id(), variant);
+        commercial.price(product.id(), variant, BasePriceAuthorizationPort.Action.INITIALIZE, null, "90");
+        var owner = new Owner(UUID.randomUUID());
+        var cart = controlledCart(jdbc, transactionManager, catalogue);
+        var stored = cart.provision(owner);
+        var subject = new ControlledCart.Subject(product.id().value(), variant.value());
+        assertThat(cart.mutate(owner, cartIntent(0, ControlledCart.Action.ADD, subject, 2))).isEqualTo(Outcome.COMMITTED);
+        var scope = new ControlledCheckout.Context(owner.id(), stored.cartId());
+        var checkout = new CheckoutFixture(jdbc, transactionManager, json, catalogue, commercial).checkout;
+        var initiated = checkout.initiate(scope, UUID.randomUUID(), 1);
+        var quote = checkout.inspect(scope, initiated.id());
+        var ready = checkout.acknowledge(scope, quote.id(), quote.revision(), quote.quote());
+        assertThat(ready.status()).isEqualTo(ControlledCheckout.Status.READY);
+        var line = ready.lines().getFirst();
+        var original = new Binding(line.reserveOperation(), line.reservation(), subject.productId(),
+                subject.variantId(), CommercialFixture.LOCATION, ready.id() + ":" + line.id(), 2, "checkout-reserve");
+        var binding = new ControlledInventoryCommitment.Binding(UUID.randomUUID(), original,
+                UUID.randomUUID(), UUID.randomUUID());
+        var request = new ControlledInventoryCommitment.Request(ControlledInventoryCommitment.Action.CONVERT, binding, null);
+        var denied = commitmentService(ignored -> null);
+        assertThat(denied.execute(request)).isEqualTo(ControlledInventoryCommitment.Outcome.DENIED);
+        assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(18);
+
+        var service = commitmentService(exact -> new ManageInventoryCommitments.Grant(exact, owner.id(), "test-commitment"));
+        var start = new CountDownLatch(1);
+        try (var callers = Executors.newFixedThreadPool(2)) {
+            var first = callers.submit(() -> { await(start); return service.execute(request); });
+            var second = callers.submit(() -> { await(start); return service.execute(request); });
+            start.countDown();
+            assertThat(first.get(10, TimeUnit.SECONDS)).isEqualTo(ControlledInventoryCommitment.Outcome.OUTSTANDING);
+            assertThat(second.get(10, TimeUnit.SECONDS)).isEqualTo(ControlledInventoryCommitment.Outcome.OUTSTANDING);
+        }
+        var rebuilt = commitmentService(exact -> new ManageInventoryCommitments.Grant(exact, owner.id(), "test-recovery"));
+        var observe = new ControlledInventoryCommitment.Request(ControlledInventoryCommitment.Action.OBSERVE, binding, null);
+        assertThat(rebuilt.execute(observe)).isEqualTo(ControlledInventoryCommitment.Outcome.OUTSTANDING);
+        var conflict = new ControlledInventoryCommitment.Binding(binding.conversionOperation(), original,
+                binding.order(), UUID.randomUUID());
+        assertThat(rebuilt.execute(new ControlledInventoryCommitment.Request(
+                ControlledInventoryCommitment.Action.CONVERT, conflict, null)))
+                .isEqualTo(ControlledInventoryCommitment.Outcome.CONFLICT);
+        assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(18);
+        assertThat(jdbc.sql("SELECT count(*) FROM inventory.stock_commitment WHERE creation_operation = :id")
+                .param("id", original.creationOperation()).query(Long.class).single()).isEqualTo(1);
+
+        var release = new ControlledInventoryCommitment.Request(ControlledInventoryCommitment.Action.RELEASE,
+                binding, UUID.randomUUID());
+        assertThat(denied.execute(release)).isEqualTo(ControlledInventoryCommitment.Outcome.DENIED);
+        assertThat(rebuilt.execute(release)).isEqualTo(ControlledInventoryCommitment.Outcome.RELEASED);
+        assertThat(rebuilt.execute(release)).isEqualTo(ControlledInventoryCommitment.Outcome.RELEASED);
+        assertThat(rebuilt.execute(observe)).isEqualTo(ControlledInventoryCommitment.Outcome.RELEASED);
+        assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(20);
+    }
+
+    private ManageInventoryCommitments commitmentService(ManageInventoryCommitments.Authority authority) {
+        return new ManageInventoryCommitments(new PostgresReservationPersistenceAdapter(jdbc),
+                new org.springframework.transaction.support.TransactionTemplate(transactionManager),
+                bootstrapClock(commercial.time), authority);
     }
 
     @Test
@@ -2237,10 +2873,22 @@ class ControlledProductPublicationIntegrationTest {
 
     @TestConfiguration(proxyBeanMethods = false)
     static class ControlledComposition {
-        @Bean ControlledCheckoutHttp controlledCheckoutHttp(JdbcClient jdbc, PlatformTransactionManager manager,
-                ObjectMapper json, ProductCatalogueQueryService catalogue, CommercialFixture fixture,
-                ControlledCartHttp access) {
-            return new ControlledCheckoutHttp(access, new CheckoutFixture(jdbc, manager, json, catalogue, fixture).checkout);
+        @Bean CheckoutFixture checkoutFixture(JdbcClient jdbc, PlatformTransactionManager manager,
+                ObjectMapper json, ProductCatalogueQueryService catalogue, CommercialFixture fixture) {
+            return new CheckoutFixture(jdbc, manager, json, catalogue, fixture);
+        }
+
+        @Bean ControlledCheckoutHttp controlledCheckoutHttp(CheckoutFixture fixture, ControlledCartHttp access) {
+            return new ControlledCheckoutHttp(access, fixture.checkout);
+        }
+
+        @Bean
+        @org.springframework.boot.autoconfigure.condition.ConditionalOnExpression("'${COMMERCIAL_DEMO_PORT:}' != ''")
+        ControlledPurchaseHttp controlledPurchaseHttp(CheckoutFixture checkout, ControlledCartHttp access,
+                JdbcClient jdbc, PlatformTransactionManager manager, ObjectMapper json,
+                ProductCatalogueQueryService catalogue, CommercialFixture commercial) {
+            return new ControlledPurchaseHttp(access,
+                    new ControlledPurchaseFixture(checkout.checkout, jdbc, manager, json, catalogue, commercial));
         }
 
         @Bean ControlledCartHttp controlledCartHttp(JdbcClient jdbc, PlatformTransactionManager manager,
@@ -2257,7 +2905,7 @@ class ControlledProductPublicationIntegrationTest {
                 org.springframework.security.config.annotation.web.builders.HttpSecurity http, ObjectMapper json) throws Exception {
             var tokens = org.springframework.security.web.csrf.CookieCsrfTokenRepository.withHttpOnlyFalse();
             tokens.setCookieCustomizer(cookie -> cookie.secure(true).sameSite("Strict").path("/"));
-            return http.securityMatcher("/api/v1/cart", "/api/v1/cart/**", "/api/v1/checkout")
+            return http.securityMatcher("/api/v1/cart", "/api/v1/cart/**", "/api/v1/checkout", "/api/v1/purchase")
                     .securityContext(context -> context.securityContextRepository(
                             new org.springframework.security.web.context.RequestAttributeSecurityContextRepository()))
                     .sessionManagement(session -> session.sessionCreationPolicy(

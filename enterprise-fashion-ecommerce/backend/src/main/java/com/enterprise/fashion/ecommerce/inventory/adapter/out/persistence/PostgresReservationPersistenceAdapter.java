@@ -14,7 +14,8 @@ import com.enterprise.fashion.ecommerce.inventory.application.port.out.Reservati
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationAuthority.Grant;
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationAuthority.Intent;
 import com.enterprise.fashion.ecommerce.inventory.application.api.ControlledReservationRecovery;
-import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationRecoveryStore;
+import com.enterprise.fashion.ecommerce.inventory.application.api.ControlledInventoryCommitment.Binding;
+import com.enterprise.fashion.ecommerce.inventory.application.port.out.InventoryCommitmentStore;
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationRecoveryAuthority;
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.StockInitializationAuthority.Approval;
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationPersistencePort;
@@ -25,7 +26,7 @@ import com.enterprise.fashion.ecommerce.inventory.domain.model.StockReservation;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-public final class PostgresReservationPersistenceAdapter implements ReservationPersistencePort, ReservationRecoveryStore {
+public final class PostgresReservationPersistenceAdapter implements ReservationPersistencePort, InventoryCommitmentStore {
     private final JdbcClient jdbc;
 
     public PostgresReservationPersistenceAdapter(JdbcClient jdbc) {
@@ -74,25 +75,74 @@ public final class PostgresReservationPersistenceAdapter implements ReservationP
                 SELECT creation.*, EXISTS (
                     SELECT 1 FROM inventory.reservation_operation effect
                      WHERE effect.creation_operation = creation.operation_id
-                ) AS released
+                ) AS released, EXISTS (
+                    SELECT 1 FROM inventory.stock_commitment commitment
+                     WHERE commitment.creation_operation = creation.operation_id
+                ) AS converted
                 FROM inventory.reservation_operation creation
                 WHERE reservation_id = :id AND action = 'RESERVE'
                 """).param("id", identity).query((row, index) -> new Stored(new StockReservation(identity,
                         resource(row), row.getString("checkout_reference"), row.getLong("quantity"),
                         instant(row, "recorded_at"), instant(row, "expires_at")),
-                        row.getObject("operation_id", UUID.class), row.getBoolean("released"))).optional();
+                        row.getObject("operation_id", UUID.class), row.getBoolean("released"), row.getBoolean("converted"))).optional();
     }
 
     @Override
     public List<Long> activeQuantities(Resource resource, Instant time) {
         transaction();
         return forResource("""
-                SELECT creation.quantity FROM inventory.reservation_operation creation
-                WHERE creation.variant_reference = :variant AND creation.location_reference = :location
-                  AND creation.action = 'RESERVE' AND creation.expires_at > :time
-                  AND NOT EXISTS (SELECT 1 FROM inventory.reservation_operation effect
-                                    WHERE effect.creation_operation = creation.operation_id)
+                SELECT inventory.active_obligations(:variant, :location, :time)
                 """, resource).param("time", timestamp(time)).query(Long.class).list();
+    }
+
+    @Override
+    public Optional<Committed> commitment(UUID conversionOperation) {
+        transaction();
+        return jdbc.sql("""
+                SELECT c.*, original.correlation, r.operation_id AS release_operation
+                FROM inventory.stock_commitment c
+                JOIN inventory.reservation_operation original ON original.operation_id = c.creation_operation
+                LEFT JOIN inventory.stock_commitment_release r ON r.commitment_operation = c.operation_id
+                WHERE c.operation_id = :operation
+                """).param("operation", conversionOperation).query((row, index) -> {
+                    var original = new ControlledReservationRecovery.Binding(
+                            row.getObject("creation_operation", UUID.class), row.getObject("reservation_id", UUID.class),
+                            row.getString("product_reference"), row.getString("variant_reference"),
+                            row.getString("location_reference"), row.getString("checkout_line"), row.getLong("quantity"),
+                            row.getString("correlation"));
+                    var binding = new Binding(conversionOperation, original, row.getObject("order_id", UUID.class),
+                            row.getObject("order_item", UUID.class));
+                    return new Committed(binding, instant(row, "recorded_at"), row.getObject("release_operation", UUID.class));
+                }).optional();
+    }
+
+    @Override
+    public boolean appendCommitment(Binding binding, Instant time, UUID actor, String authorization) {
+        transaction();
+        var original = binding.original();
+        return jdbc.sql("""
+                INSERT INTO inventory.stock_commitment (operation_id, reservation_id, creation_operation, checkout_line,
+                    order_id, order_item, product_reference, variant_reference, location_reference, quantity, recorded_at,
+                    actor, authorization_reference)
+                VALUES (:operation, :reservation, :creation, :checkout, :order, :item, :product, :variant, :location,
+                    :quantity, :time, :actor, :authorization) ON CONFLICT DO NOTHING
+                """).param("operation", binding.conversionOperation()).param("reservation", original.reservation())
+                .param("creation", original.creationOperation()).param("checkout", original.checkoutLine())
+                .param("order", binding.order()).param("item", binding.orderItem()).param("product", original.productId())
+                .param("variant", original.variantId()).param("location", original.location()).param("quantity", original.quantity())
+                .param("time", timestamp(time)).param("actor", actor).param("authorization", authorization).update() == 1;
+    }
+
+    @Override
+    public boolean appendCommitmentRelease(UUID operation, UUID conversionOperation, Instant time,
+            UUID actor, String authorization) {
+        transaction();
+        return jdbc.sql("""
+                INSERT INTO inventory.stock_commitment_release
+                    (operation_id, commitment_operation, recorded_at, actor, authorization_reference)
+                VALUES (:operation, :conversion, :time, :actor, :authorization) ON CONFLICT DO NOTHING
+                """).param("operation", operation).param("conversion", conversionOperation).param("time", timestamp(time))
+                .param("actor", actor).param("authorization", authorization).update() == 1;
     }
 
     @Override

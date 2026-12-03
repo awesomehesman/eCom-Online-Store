@@ -4,9 +4,9 @@
 - **Title:** Initial Payment Methods and Provider Policy
 - **Type:** Product Decision
 - **Status:** Proposed
-- **Version:** 0.1.0
+- **Version:** 0.1.1
 - **Date:** 2026-10-13
-- **Last Updated:** 2026-10-13
+- **Last Updated:** 2026-12-03
 - **Owner:** Product
 - **Authoritative:** false
 - **Supersedes:** N/A
@@ -57,6 +57,14 @@ Duplicate requests, callbacks, retries or recovery must not create repeated fina
 
 A separately authorized comparison must consider attributable customer demand; accessibility and usability; Checkout conversion without sacrificing truthful outcomes; Payment success, decline and failure evidence; operational availability and reliability; commercial fees and total cost; Settlement and reconciliation; Refund compatibility; Security and PCI impact; provider portability, replacement and support; implementation readiness; reversibility; and future expansion. These are criteria, not scores or findings. No measurement, provider diligence, fee quote, Finance conclusion or stakeholder approval is asserted.
 
+## Deferred delegated Payment context
+
+[PAYMENT-07 — Pay for Me](../../ROADMAP.md#payment-07--delegated-payments-and-shareable-payment-requests)
+records the founder's future product intent for shareable Payment Requests.
+Treat third-party funding as a future compatibility question when evaluating
+method availability and provider capabilities. It is separate from method
+selection, provider admission and operational delegated authority.
+
 ## Reviewers, Dependencies and Future Gates
 
 Product leads the policy question. Payment, Checkout, Order, Finance, Security, Architecture, Engineering and Operations must review the aspects they own. Legal/Privacy review applies to provider contracts, customer rights and protected payment-data effects. Other owning Domains participate where their governed behavior is materially affected. Consultation is not an assertion that review occurred.
@@ -70,11 +78,11 @@ Product leads the policy question. Payment, Checkout, Order, Finance, Security, 
 
 ## Validation Criteria
 
-Review of this record passes only if: (1) it remains 0.1.0 Proposed, Product-owned and non-authoritative with `PRODUCT.md` §24 item 6 traceability; (2) exactly three policy-level alternatives remain unselected and unranked; (3) no method, rail, provider or provider ranking appears as a selection; (4) Product policy and Architecture provider-selection authority remain distinct; (5) Approved Payment ownership, validated evidence, hosted/tokenised handling, uncertainty, duplicate safety and reconciliation remain intact; (6) no commercial measurement or stakeholder approval is fabricated; (7) no Contract, API, Event, schema or mechanism is selected; and (8) evidence, Product evaluation and acceptance, Architecture selection, control approval and implementation remain separate gates.
+Review of this record passes only if: (1) it remains 0.1.1 Proposed, Product-owned and non-authoritative with `PRODUCT.md` §24 item 6 traceability; (2) exactly three policy-level alternatives remain unselected and unranked; (3) no method, rail, provider or provider ranking appears as a selection; (4) Product policy and Architecture provider-selection authority remain distinct; (5) Approved Payment ownership, validated evidence, hosted/tokenised handling, uncertainty, duplicate safety and reconciliation remain intact; (6) no commercial measurement or stakeholder approval is fabricated; (7) no Contract, API, Event, schema or mechanism is selected; and (8) evidence, Product evaluation and acceptance, Architecture selection, control approval and implementation remain separate gates.
 
 ## Decision Status and Explicit Non-Decisions
 
-DEC-0028 supersedes nothing and is superseded by nothing. It remains **0.1.0 Proposed, Product-owned and non-authoritative**. It selects no payment method, rail, provider, acquirer, processor, provider ranking, Capture timing, Settlement schedule, fee or Pricing term, Refund policy, provider Contract, API, Event, schema, SDK, credential-handling mechanism, integration architecture or implementation. It does not compare providers, authorize Product comparative evaluation, accept Product policy, resolve the Architecture provider decision, change an Approved Specification or make an existing Proposed commerce decision authoritative. `PRODUCT.md` §24 item 6 and `ARCHITECTURE.md` §34 item 5 remain open.
+DEC-0028 supersedes nothing and is superseded by nothing. It remains **0.1.1 Proposed, Product-owned and non-authoritative**. It selects no payment method, rail, provider, acquirer, processor, provider ranking, Capture timing, Settlement schedule, fee or Pricing term, Refund policy, provider Contract, API, Event, schema, SDK, credential-handling mechanism, integration architecture or implementation. It does not compare providers, authorize Product comparative evaluation, accept Product policy, resolve the Architecture provider decision, change an Approved Specification or make an existing Proposed commerce decision authoritative. `PRODUCT.md` §24 item 6 and `ARCHITECTURE.md` §34 item 5 remain open.
 
 ## References
 
@@ -88,4 +96,5 @@ DEC-0028 supersedes nothing and is superseded by nothing. It remains **0.1.0 Pro
 
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
+| 0.1.1 | 2026-12-03 | Proposed | Linked deferred PAYMENT-07 for future method and provider evaluation without changing any option or authority. |
 | 0.1.0 | 2026-10-13 | Proposed | Framed three unselected initial payment-method breadth alternatives and future provider business constraints while preserving Payment safety, Product and Architecture authority separation, unresolved Product item 6 and Architecture item 5, and distinct evidence, evaluation, acceptance, provider and implementation gates. |
