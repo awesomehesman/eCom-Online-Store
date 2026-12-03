@@ -1,3 +1,5 @@
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 import { BehaviorSubject, Subject } from 'rxjs';
@@ -15,7 +17,7 @@ describe('Product detail', () => {
     const retried = new Subject<CommercialObservation>();
     const loadCommercial = jasmine.createSpy('loadCommercial').and.returnValues(medium, large, retried);
     const loadProduct = jasmine.createSpy('loadProduct').and.returnValues(response, next);
-    TestBed.configureTestingModule({ providers: [provideRouter([]),
+    TestBed.configureTestingModule({ providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(),
       { provide: ActivatedRoute, useValue: { paramMap: route } },
       { provide: CatalogueApiClient, useValue: { loadProduct, loadCommercial } },
     ] });
@@ -101,7 +103,7 @@ describe('Product detail', () => {
     const observations = Array.from({ length: 3 }, () => new Subject<CommercialObservation>());
     const loadProduct = jasmine.createSpy('loadProduct').and.returnValues(...responses);
     const loadCommercial = jasmine.createSpy('loadCommercial').and.returnValues(...observations);
-    TestBed.configureTestingModule({ providers: [provideRouter([]),
+    TestBed.configureTestingModule({ providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(),
       { provide: ActivatedRoute, useValue: { paramMap: route } },
       { provide: CatalogueApiClient, useValue: { loadProduct, loadCommercial } },
     ] });

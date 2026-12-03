@@ -1,6 +1,11 @@
 package com.enterprise.fashion.ecommerce.product.adapter.in.web;
 
 import java.awt.image.BufferedImage;
+import com.enterprise.fashion.ecommerce.cart.adapter.out.PostgresControlledCart;
+import com.enterprise.fashion.ecommerce.cart.application.ControlledCart;
+import com.enterprise.fashion.ecommerce.cart.application.ControlledCart.Intent;
+import com.enterprise.fashion.ecommerce.cart.application.ControlledCart.Outcome;
+import com.enterprise.fashion.ecommerce.cart.application.ControlledCart.Owner;
 import java.io.ByteArrayOutputStream;
 import java.awt.Color;
 import java.nio.file.Files;
@@ -119,6 +124,7 @@ class ControlledProductPublicationIntegrationTest {
     @Autowired private AtomicReference<Runnable> beforeAuthorization;
 
     @Autowired private CommercialFixture commercial;
+    @Autowired private ProductCatalogueQueryService catalogue;
 
     @LocalServerPort private int backendPort;
 
@@ -138,17 +144,20 @@ class ControlledProductPublicationIntegrationTest {
 
         var coat = demoProduct(state, storefrontPort, "demo-coat", "Harbour Wool Coat", true);
         var scarf = demoProduct(state, storefrontPort, "demo-scarf", "Dune Woven Scarf", false);
-        publish(coat);
+        var coatAcceptance = accept(coat);
+        var coatPublication = command(coat);
+        authority.grant(coatPublication, Action.PUBLISH, coatAcceptance.operation());
+        assertThat(operations.publish(coatPublication, coatAcceptance.operation())).isEqualTo(Mutation.COMMITTED);
         var scarfAcceptance = accept(scarf);
         var scarfPublication = command(scarf);
         authority.grant(scarfPublication, Action.PUBLISH, scarfAcceptance.operation());
         assertThat(operations.publish(scarfPublication, scarfAcceptance.operation())).isEqualTo(Mutation.COMMITTED);
         var medium = new ProductVariantId("demo-coat-m");
         var large = new ProductVariantId("demo-coat-l");
-        commercial.price(coat.id(), medium, BasePriceAuthorizationPort.Action.INITIALIZE, null, "1250.50");
+        var mediumPrice = commercial.price(coat.id(), medium, BasePriceAuthorizationPort.Action.INITIALIZE, null, "1250.50");
         commercial.price(coat.id(), large, BasePriceAuthorizationPort.Action.INITIALIZE, null, "1399.25");
         commercial.stock(coat.id(), medium);
-        commercial.reserve(commercial.stock(coat.id(), large));
+        var largeReservation = commercial.reserve(commercial.stock(coat.id(), large));
         var extraLarge = new ProductVariantId("demo-coat-xl");
         var extraLargeStock = commercial.stock(coat.id(), extraLarge);
         commercial.time.set(CommercialFixture.START.plusSeconds(1));
@@ -171,6 +180,17 @@ class ControlledProductPublicationIntegrationTest {
                 authority.grant(withdrawal, Action.WITHDRAW, scarfAcceptance.operation());
                 assertThat(operations.withdraw(withdrawal, scarfAcceptance.operation())).isEqualTo(Mutation.COMMITTED);
                 Files.writeString(state.resolve("scarf-withdrawn"), "");
+            }
+            if (Files.deleteIfExists(state.resolve("change-demo-coat-commercial"))) {
+                commercial.price(coat.id(), medium, BasePriceAuthorizationPort.Action.REPLACE, mediumPrice, "1275.75");
+                assertThat(commercial.release(largeReservation)).isEqualTo(ManageStockReservations.Mutation.COMMITTED);
+                Files.writeString(state.resolve("coat-commercial-changed"), "");
+            }
+            if (Files.deleteIfExists(state.resolve("withdraw-demo-coat"))) {
+                var withdrawal = command(coat);
+                authority.grant(withdrawal, Action.WITHDRAW, coatAcceptance.operation());
+                assertThat(operations.withdraw(withdrawal, coatAcceptance.operation())).isEqualTo(Mutation.COMMITTED);
+                Files.writeString(state.resolve("coat-withdrawn"), "");
             }
             Thread.sleep(250);
         }
@@ -237,6 +257,246 @@ class ControlledProductPublicationIntegrationTest {
         }
         authority.subjects.put(id, List.copyOf(subjects));
         return product;
+    }
+
+    @Test
+    void v24AddsEmptyCartSchemaToV23() {
+        jdbc.sql("CREATE DATABASE controlled_cart_v23_upgrade").update();
+        var source = new org.springframework.jdbc.datasource.DriverManagerDataSource(POSTGRESQL.getJdbcUrl()
+                .replace("/" + POSTGRESQL.getDatabaseName(), "/controlled_cart_v23_upgrade"),
+                POSTGRESQL.getUsername(), POSTGRESQL.getPassword());
+        org.flywaydb.core.Flyway.configure().dataSource(source).target("23").load().migrate();
+        var upgrade = org.flywaydb.core.Flyway.configure().dataSource(source).load();
+        assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(1);
+        upgrade.validate();
+        assertThat(JdbcClient.create(source).sql("SELECT count(*) FROM cart.purchase_intent").query(Long.class).single())
+                .isZero();
+    }
+
+    @Test
+    void cartPersistsExactOwnerIntentWithoutChangingStockOrReservations() throws Exception {
+        var product = fixture("controlled-cart", false, true);
+        publish(product);
+        var variant = product.variants().getFirst().id();
+        var subject = new ControlledCart.Subject(product.id().value(), variant.value());
+        var resource = commercial.stock(product.id(), variant);
+        var reservation = commercial.reserve(resource);
+        var before = commercial.inventory.available(resource);
+        assertThat(before.quantity()).isZero();
+        var owner = new Owner(UUID.randomUUID());
+        var other = new Owner(UUID.randomUUID());
+        var cart = controlledCart(jdbc, transactionManager, catalogue);
+        assertThat(cart.provision(owner).items()).isEmpty();
+        assertThat(cart.provision(other).items()).isEmpty();
+        var add = cartIntent(0, ControlledCart.Action.ADD, subject, 1);
+        assertThat(cart.mutate(owner, add)).isEqualTo(Outcome.COMMITTED);
+        assertThat(cart.mutate(owner, add)).isEqualTo(Outcome.COMMITTED);
+        assertThat(cart.mutate(owner, new Intent(add.operationId(), 0, add.action(), subject, 2)))
+                .isEqualTo(Outcome.CONFLICT);
+        assertThat(cart.reconcile(other, add)).isEqualTo(Outcome.ABSENT);
+        assertThat(cart.read(other).items()).isEmpty();
+        var reconstructed = controlledCart(jdbc, transactionManager, catalogue);
+        assertThat(reconstructed.read(owner).items()).containsExactly(new ControlledCart.Item(subject, 1));
+        assertThat(reconstructed.mutate(owner, cartIntent(1, ControlledCart.Action.ADD, subject, 1)))
+                .isEqualTo(Outcome.CONFLICT);
+        assertThat(reconstructed.mutate(owner, cartIntent(1, ControlledCart.Action.REPLACE, subject, 3)))
+                .isEqualTo(Outcome.COMMITTED);
+        assertThat(reconstructed.read(owner).items()).containsExactly(new ControlledCart.Item(subject, 3));
+        assertThat(commercial.inventory.available(resource)).isEqualTo(before);
+        assertThat(reconstructed.mutate(owner, cartIntent(2, ControlledCart.Action.REMOVE, subject, 0)))
+                .isEqualTo(Outcome.COMMITTED);
+        assertThat(reconstructed.read(owner).items()).isEmpty();
+        assertThat(commercial.inventory.available(resource)).isEqualTo(before);
+        assertThat(commercial.inventory.reconcile(reservation)).isEqualTo(ManageStockReservations.Mutation.COMMITTED);
+        assertThat(jdbc.sql("SELECT quantity FROM inventory.stock_initialization WHERE variant_reference = :variant")
+                .param("variant", variant.value()).query(Long.class).single()).isEqualTo(20);
+        assertThat(jdbc.sql("SELECT count(*) FROM inventory.reservation_operation WHERE variant_reference = :variant")
+                .param("variant", variant.value()).query(Long.class).single()).isEqualTo(1);
+    }
+
+    @Test
+    void cartConcurrentReplayAndRevisionConflictsAreOwnerLocal() throws Exception {
+        var product = fixture("controlled-cart-race");
+        publish(product);
+        var subject = new ControlledCart.Subject(product.id().value(), product.variants().getFirst().id().value());
+        var owner = new Owner(UUID.randomUUID());
+        var cart = controlledCart(jdbc, transactionManager, catalogue);
+        cart.provision(owner);
+        var add = cartIntent(0, ControlledCart.Action.ADD, subject, 1);
+        var ready = new CountDownLatch(2);
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<Outcome> addWork = () -> {
+                ready.countDown();
+                await(start);
+                return cart.mutate(owner, add);
+            };
+            var first = pool.submit(addWork);
+            var second = pool.submit(addWork);
+            await(ready);
+            start.countDown();
+            assertThat(first.get(10, TimeUnit.SECONDS)).isEqualTo(Outcome.COMMITTED);
+            assertThat(second.get(10, TimeUnit.SECONDS)).isEqualTo(Outcome.COMMITTED);
+            var replace = cartIntent(1, ControlledCart.Action.REPLACE, subject, 4);
+            var remove = cartIntent(1, ControlledCart.Action.REMOVE, subject, 0);
+            var x = pool.submit(() -> cart.mutate(owner, replace));
+            var y = pool.submit(() -> cart.mutate(owner, remove));
+            assertThat(List.of(x.get(10, TimeUnit.SECONDS), y.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(Outcome.COMMITTED, Outcome.CONFLICT);
+        }
+        assertThat(cart.read(owner).revision()).isEqualTo(2);
+    }
+
+    @Test
+    void cartRollsBackEvidenceFailureAndReconcilesLostCommitAcknowledgement() throws Exception {
+        var product = fixture("controlled-cart-reconcile");
+        publish(product);
+        var subject = new ControlledCart.Subject(product.id().value(), product.variants().getFirst().id().value());
+        var owner = new Owner(UUID.randomUUID());
+        var cart = controlledCart(jdbc, transactionManager, catalogue);
+        cart.provision(owner);
+        var add = cartIntent(0, ControlledCart.Action.ADD, subject, 1);
+        jdbc.sql("ALTER TABLE cart.committed_operation ADD CONSTRAINT test_cart_reject CHECK (false) NOT VALID").update();
+        try {
+            assertThat(cart.mutate(owner, add)).isEqualTo(Outcome.UNRESOLVED);
+            assertThat(cart.read(owner).items()).isEmpty();
+            assertThat(cart.reconcile(owner, add)).isEqualTo(Outcome.ABSENT);
+        } finally {
+            jdbc.sql("ALTER TABLE cart.committed_operation DROP CONSTRAINT test_cart_reject").update();
+        }
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        TransactionOperations lost = new TransactionOperations() {
+            @Override public <T> T execute(TransactionCallback<T> callback) {
+                T result = new TransactionTemplate(transactionManager).execute(callback);
+                if (calls.incrementAndGet() == 2) throw new TransactionSystemException("Fixture lost acknowledgement");
+                return result;
+            }
+        };
+        var uncertain = new ControlledCart(new PostgresControlledCart(jdbc, lost),
+                ignored -> ControlledCart.Eligibility.ELIGIBLE, 99, 20);
+        assertThat(uncertain.mutate(owner, add)).isEqualTo(Outcome.UNRESOLVED);
+        var reconstructed = controlledCart(jdbc, transactionManager, catalogue);
+        assertThat(reconstructed.reconcile(owner, add)).isEqualTo(Outcome.COMMITTED);
+        assertThat(reconstructed.read(owner).revision()).isEqualTo(1);
+    }
+
+    @Test
+    void cartBootstrapUsesTrustedDeadlineAndEstablishesFreshGrant() throws Exception {
+        Instant start = Instant.parse("2026-12-03T00:00:00Z");
+        Duration lifetime = Duration.ofSeconds(30);
+        var time = new java.util.concurrent.atomic.AtomicReference<>(start);
+        String origin = "https://127.0.0.1:9443";
+        String code = "a".repeat(64);
+        var cart = controlledCart(jdbc, transactionManager, catalogue);
+        var active = new ControlledCartHttp(cart, json, origin, code, lifetime, bootstrapClock(time));
+        var exact = new ControlledCartHttp(cart, json, origin, code, lifetime, bootstrapClock(time));
+        var late = new ControlledCartHttp(cart, json, origin, code, lifetime, bootstrapClock(time));
+        var request = cartBootstrapRequest(origin, code);
+        request.setCookies(new jakarta.servlet.http.Cookie("__Host-controlled-cart", UUID.randomUUID().toString()));
+        time.set(start.plus(lifetime).minusNanos(1));
+        var response = active.bootstrap(request);
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        var grant = java.net.HttpCookie.parse(response.getHeaders().getFirst(HttpHeaders.SET_COOKIE)).getFirst();
+        assertThat(grant.getValue()).isNotEqualTo(request.getCookies()[0].getValue());
+        assertThat(grant.isHttpOnly()).isTrue();
+        assertThat(grant.getSecure()).isTrue();
+        assertThat(response.getHeaders().getFirst(HttpHeaders.SET_COOKIE)).contains("SameSite=Strict", "Path=/");
+        var read = new org.springframework.mock.web.MockHttpServletRequest("GET", "/api/v1/cart");
+        read.setCookies(new jakarta.servlet.http.Cookie(grant.getName(), grant.getValue()));
+        var snapshot = active.read(read, new org.springframework.security.web.csrf.DefaultCsrfToken("x", "x", "x"));
+        assertThat(snapshot.getBody()).isEqualTo(response.getBody());
+        assertThat(((ControlledCart.Snapshot) snapshot.getBody()).items()).isEmpty();
+        var authorized = (ControlledCart.Snapshot) snapshot.getBody();
+        var operation = UUID.randomUUID();
+        var probe = new org.springframework.mock.web.MockHttpServletRequest("POST", "/api/v1/cart/reconcile");
+        probe.setContentType("application/json");
+        probe.addHeader("Origin", origin);
+        probe.setCookies(new jakarta.servlet.http.Cookie(grant.getName(), grant.getValue()));
+        var intent = new java.util.HashMap<String, Object>(Map.of("cartId", UUID.randomUUID(), "revision", 0,
+                "operationId", operation, "action", "ADD", "productId", "product", "variantId", "variant", "quantity", 1));
+        probe.setContent(json.writeValueAsBytes(intent));
+        assertThat(active.operation(probe).getStatusCode().value()).isEqualTo(404);
+        intent.put("cartId", authorized.cartId());
+        var exactProbe = new org.springframework.mock.web.MockHttpServletRequest("POST", "/api/v1/cart/reconcile");
+        exactProbe.setContentType("application/json");
+        exactProbe.addHeader("Origin", origin);
+        exactProbe.setCookies(new jakarta.servlet.http.Cookie(grant.getName(), grant.getValue()));
+        exactProbe.setContent(json.writeValueAsBytes(intent));
+        var matched = active.operation(exactProbe);
+        assertThat(matched.getStatusCode().value()).isEqualTo(200);
+        assertThat(matched.getBody()).isEqualTo(Map.of("cartId", authorized.cartId(),
+                "operationId", operation, "outcome", Outcome.ABSENT));
+        assertThat(active.bootstrap(cartBootstrapRequest(origin, code)).getStatusCode().value()).isEqualTo(404);
+        time.set(start.plus(lifetime));
+        assertThat(exact.bootstrap(cartBootstrapRequest(origin, code)).getStatusCode().value()).isEqualTo(404);
+        time.set(start.plus(lifetime).plusSeconds(1));
+        assertThat(late.bootstrap(cartBootstrapRequest(origin, code)).getStatusCode().value()).isEqualTo(404);
+    }
+
+    @Test
+    void cartBootstrapRequiresExplicitPositiveFixtureLifetime() {
+        var cart = controlledCart(jdbc, transactionManager, catalogue);
+        var clock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC);
+        for (Duration invalid : java.util.Arrays.asList(null, Duration.ZERO, Duration.ofSeconds(-1))) {
+            assertThatThrownBy(() -> new ControlledCartHttp(cart, json, "https://127.0.0.1:9443",
+                    "a".repeat(64), invalid, clock)).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void cartBootstrapRejectsIncorrectOriginAndConsumesOnlyOnceConcurrently() throws Exception {
+        String origin = "https://127.0.0.1:9443";
+        String code = "b".repeat(64);
+        var cart = controlledCart(jdbc, transactionManager, catalogue);
+        var handler = new ControlledCartHttp(cart, json, origin, code, Duration.ofSeconds(30),
+                Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        assertThat(handler.bootstrap(cartBootstrapRequest("https://127.0.0.1:9444", code))
+                .getStatusCode().value()).isEqualTo(404);
+        var ready = new CountDownLatch(2);
+        var start = new CountDownLatch(1);
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<Integer> attempt = () -> {
+                ready.countDown();
+                await(start);
+                return handler.bootstrap(cartBootstrapRequest(origin, code)).getStatusCode().value();
+            };
+            var a = workers.submit(attempt);
+            var b = workers.submit(attempt);
+            await(ready);
+            start.countDown();
+            assertThat(List.of(a.get(10, TimeUnit.SECONDS), b.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(200, 404);
+        }
+        assertThat(handler.bootstrap(cartBootstrapRequest(origin, code)).getStatusCode().value()).isEqualTo(404);
+    }
+
+    private static Clock bootstrapClock(java.util.concurrent.atomic.AtomicReference<Instant> time) {
+        return new Clock() {
+            @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+            @Override public Clock withZone(ZoneId zone) { return this; }
+            @Override public Instant instant() { return time.get(); }
+        };
+    }
+
+    private static org.springframework.mock.web.MockHttpServletRequest cartBootstrapRequest(String origin, String code) {
+        var request = new org.springframework.mock.web.MockHttpServletRequest("POST", "/api/v1/cart/bootstrap");
+        request.addHeader("Origin", origin);
+        request.setContentType("application/json");
+        request.setContent(("{\"secret\":\"" + code + "\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return request;
+    }
+
+    @Test
+    void unownedCartTransportConcealsReadsAndRejectsMissingCsrf() {
+        assertThat(http.postForEntity("/api/v1/cart/bootstrap", Map.of("secret", "a".repeat(64)), JsonNode.class)
+                .getStatusCode().value()).isEqualTo(403);
+        assertThat(http.getForEntity("/api/v1/cart", JsonNode.class).getStatusCode().value()).isEqualTo(404);
+        assertThat(http.postForEntity("/api/v1/cart/operations", Map.of(), JsonNode.class)
+                .getStatusCode().value()).isEqualTo(403);
+    }
+
+    private static Intent cartIntent(long revision, ControlledCart.Action action, ControlledCart.Subject subject, int quantity) {
+        return new Intent(UUID.randomUUID(), revision, action, subject, quantity);
     }
 
     @Test
@@ -1573,8 +1833,59 @@ class ControlledProductPublicationIntegrationTest {
         }
     }
 
+    private static com.enterprise.fashion.ecommerce.cart.application.ControlledCart controlledCart(
+            JdbcClient jdbc, PlatformTransactionManager manager, ProductCatalogueQueryService catalogue) {
+        var tx = new TransactionTemplate(manager);
+        tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        return new com.enterprise.fashion.ecommerce.cart.application.ControlledCart(
+                new com.enterprise.fashion.ecommerce.cart.adapter.out.PostgresControlledCart(jdbc, tx),
+                subject -> switch (catalogue.detail(new ProductId(subject.productId()))) {
+                    case ProductCatalogueQueryService.Found found -> found.product().variants().stream()
+                            .anyMatch(variant -> variant.variantId().equals(subject.variantId()))
+                            ? com.enterprise.fashion.ecommerce.cart.application.ControlledCart.Eligibility.ELIGIBLE
+                            : com.enterprise.fashion.ecommerce.cart.application.ControlledCart.Eligibility.INELIGIBLE;
+                    case ProductCatalogueQueryService.NotFound ignored -> com.enterprise.fashion.ecommerce.cart.application.ControlledCart.Eligibility.INELIGIBLE;
+                    case ProductCatalogueQueryService.NotVisible ignored -> com.enterprise.fashion.ecommerce.cart.application.ControlledCart.Eligibility.INELIGIBLE;
+                    default -> com.enterprise.fashion.ecommerce.cart.application.ControlledCart.Eligibility.UNAVAILABLE;
+                }, 99, 20);
+    }
+
     @TestConfiguration(proxyBeanMethods = false)
     static class ControlledComposition {
+        @Bean ControlledCartHttp controlledCartHttp(JdbcClient jdbc, PlatformTransactionManager manager,
+                ObjectMapper json, ProductCatalogueQueryService catalogue) {
+            String port = System.getenv("COMMERCIAL_DEMO_PORT");
+            String lifetime = System.getenv("COMMERCIAL_CART_BOOTSTRAP_LIFETIME");
+            return new ControlledCartHttp(controlledCart(jdbc, manager, catalogue), json,
+                    port == null ? null : "https://127.0.0.1:" + port, System.getenv("COMMERCIAL_CART_SECRET"),
+                    lifetime == null ? null : Duration.parse(lifetime), Clock.systemUTC());
+        }
+
+        @Bean @org.springframework.core.annotation.Order(3)
+        org.springframework.security.web.SecurityFilterChain controlledCartSecurity(
+                org.springframework.security.config.annotation.web.builders.HttpSecurity http, ObjectMapper json) throws Exception {
+            var tokens = org.springframework.security.web.csrf.CookieCsrfTokenRepository.withHttpOnlyFalse();
+            tokens.setCookieCustomizer(cookie -> cookie.secure(true).sameSite("Strict").path("/"));
+            return http.securityMatcher("/api/v1/cart", "/api/v1/cart/**")
+                    .securityContext(context -> context.securityContextRepository(
+                            new org.springframework.security.web.context.RequestAttributeSecurityContextRepository()))
+                    .sessionManagement(session -> session.sessionCreationPolicy(
+                            org.springframework.security.config.http.SessionCreationPolicy.STATELESS))
+                    .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
+                    .csrf(csrf -> csrf.csrfTokenRepository(tokens).csrfTokenRequestHandler(
+                            new org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler()))
+                    .exceptionHandling(errors -> errors.accessDeniedHandler((request, response, failure) -> {
+                        String correlation = ProductCatalogueController.correlation(request);
+                        response.setStatus(403);
+                        response.setContentType("application/problem+json");
+                        response.setHeader("Cache-Control", "no-store");
+                        response.setHeader("X-Correlation-ID", correlation);
+                        json.writeValue(response.getOutputStream(), java.util.Map.of("type", "about:blank",
+                                "title", "Forbidden", "status", 403, "correlationId", correlation));
+                    }))
+                    .build();
+        }
+
         @Bean CommercialFixture commercialFixture(ProductVariantEvidence evidence,
                 ObserveInventoryProductAssociation association, BasePricePersistencePort prices, BasePriceOperationAuditPort audit,
                 com.enterprise.fashion.ecommerce.pricing.application.persistence.BasePricePersistenceService legacyPrices,

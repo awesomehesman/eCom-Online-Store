@@ -1,0 +1,58 @@
+<a routerLink="/">Back to Catalogue</a>
+<h1 #heading tabindex="-1">Cart</h1>
+<p>Intended quantities are provisional. Cart does not hold stock or guarantee a price.</p>
+<p role="status" aria-atomic="true">
+  {{ cart.message() || (cart.status() === 'loading' ? 'Loading Cart…' : '') }}
+</p>
+@if (cart.status() === 'concealed') {
+  <form (submit)="connect($event)">
+    <label for="cart-access">Controlled Cart access code</label>
+    <input id="cart-access" type="password" maxlength="64" minlength="64" required autocomplete="off"
+      [value]="access()" (input)="access.set($any($event.target).value)">
+    <button type="submit" [disabled]="cart.busy()">Open controlled Cart</button>
+  </form>
+}
+@if (cart.status() === 'error') {
+  <p>Cart is temporarily unavailable.</p>
+  <button type="button" (click)="refresh()">Retry Cart</button>
+}
+@if (cart.uncertain() && cart.snapshot()) {
+  <button type="button" [disabled]="cart.status() !== 'ready' || cart.busy()" (click)="cart.reconcile()">Check Cart operation</button>
+}
+@if (cart.snapshot(); as current) {
+  <button type="button" [disabled]="cart.busy()" (click)="refresh()">Refresh Cart observations</button>
+  @if (!current.items.length) { <p>Your Cart is empty.</p> }
+  <ul>
+    @for (line of lines(); track line.item.subject.productId + '/' + line.item.subject.variantId; let i = $index) {
+      @let subject = line.item.subject;
+      <li>
+        <h2>{{ line.product?.name ?? 'Product details not confirmed' }}</h2>
+        <p>Product {{ subject.productId }} · Variant {{ subject.variantId }}</p>
+        @if (line.product; as product) {
+          @for (image of product.media; track image.mediaId) {
+            @if (!image.variantId || image.variantId === subject.variantId) {
+              <app-product-summary-image [media]="image" />
+            }
+          }
+        }
+        @if (line.detail; as detail) {
+          <p>Base Price: {{ detail.basePrice.status === 'CURRENT' ? format(detail.basePrice.amount)
+            : detail.basePrice.status === 'UNAVAILABLE' ? 'Temporarily unavailable' : 'Not confirmed' }}</p>
+          <p>Availability: {{ detail.availability === 'POSITIVE' ? 'In stock'
+            : detail.availability === 'ZERO' ? 'Out of stock'
+            : detail.availability === 'UNAVAILABLE' ? 'Temporarily unavailable' : 'Not confirmed' }}</p>
+        } @else {
+          <p>Commercial observations are unconfirmed.</p>
+        }
+        <p>Saved intended quantity: {{ line.item.quantity }}</p>
+        <label [for]="'quantity-' + i">Intended quantity for {{ subject.variantId }}</label>
+        <input #quantity [id]="'quantity-' + i" type="number" min="1" max="99" step="1"
+          [value]="line.item.quantity">
+        <button type="button" [disabled]="cart.status() !== 'ready' || cart.busy() || !!cart.uncertain() || !line.product"
+          (click)="cart.mutate('REPLACE', subject, quantity.valueAsNumber)">Update quantity</button>
+        <button type="button" [attr.aria-label]="'Remove ' + subject.variantId"
+          [disabled]="cart.status() !== 'ready' || cart.busy() || !!cart.uncertain()" (click)="remove(subject, heading)">Remove</button>
+      </li>
+    }
+  </ul>
+}

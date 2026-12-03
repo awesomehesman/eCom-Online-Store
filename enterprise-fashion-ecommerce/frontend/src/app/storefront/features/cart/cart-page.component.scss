@@ -1,0 +1,5 @@
+:host { display: block; }
+ul { padding-inline-start: 0; list-style: none; }
+li { margin-block: 1rem; padding-block: 1rem; border-block-end: 1px solid currentColor; }
+input, button { margin: 0.25rem; max-inline-size: 100%; }
+app-product-summary-image { display: inline-block; max-inline-size: min(8rem, 100%); }

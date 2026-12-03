@@ -1,0 +1,144 @@
+openapi: 3.1.0
+info:
+  title: Controlled Cart
+  version: 0.1.0
+  description: Draft. Isolated test runtime only.
+paths:
+  /api/v1/cart:
+    get:
+      operationId: readControlledCart
+      security: [{ cartGrant: [] }]
+      description: Reads the granted owner's Cart. The CSRF cookie may be issued even for concealed access.
+      responses:
+        '200': { $ref: '#/components/responses/Cart' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /api/v1/cart/bootstrap:
+    post:
+      operationId: establishControlledCart
+      security: [{ csrf: [] }]
+      description: Requires the exact controlled Origin and a one-time bootstrap code. The fixture code must be consumed before its trusted server deadline. Success sets the controlled grant cookie.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [secret]
+              properties:
+                secret: { type: string, pattern: '^[a-f0-9]{64}$' }
+      responses:
+        '200': { $ref: '#/components/responses/Cart' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /api/v1/cart/operations:
+    post:
+      operationId: mutateControlledCart
+      description: Requires the exact controlled Origin. Operation outcome does not represent current Cart state.
+      security: [{ cartGrant: [], csrf: [] }]
+      requestBody: { $ref: '#/components/requestBodies/Intent' }
+      responses: &operationResponses
+        '200': { $ref: '#/components/responses/Outcome' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /api/v1/cart/reconcile:
+    post:
+      operationId: reconcileControlledCartOperation
+      description: Requires the exact controlled Origin and observes the original intent without applying an effect.
+      security: [{ cartGrant: [], csrf: [] }]
+      requestBody: { $ref: '#/components/requestBodies/Intent' }
+      responses: *operationResponses
+components:
+  securitySchemes:
+    cartGrant: { type: apiKey, in: cookie, name: __Host-controlled-cart }
+    csrf: { type: apiKey, in: header, name: X-XSRF-TOKEN }
+  requestBodies:
+    Intent:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Intent' }
+  responses:
+    Cart:
+      description: Persisted owner-scoped Cart.
+      headers: &safeHeaders
+        Cache-Control: { schema: { const: no-store } }
+        X-Correlation-ID: { schema: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Snapshot' }
+    Outcome:
+      description: Exact operation outcome.
+      headers: *safeHeaders
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [cartId, operationId, outcome]
+            properties:
+              cartId: { type: string, format: uuid }
+              operationId: { type: string, format: uuid }
+              outcome: { enum: [COMMITTED, ABSENT, CONFLICT, INELIGIBLE, UNAVAILABLE, UNRESOLVED] }
+    Problem:
+      description: Safe Cart request, authority or availability failure.
+      headers: *safeHeaders
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [type, title, status, correlationId]
+            properties:
+              type: { const: 'about:blank' }
+              title: { type: string }
+              status: { enum: [400, 403, 404, 503] }
+              correlationId: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' }
+  schemas:
+    Reference: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+    Subject:
+      type: object
+      additionalProperties: false
+      required: [productId, variantId]
+      properties:
+        productId: { $ref: '#/components/schemas/Reference' }
+        variantId: { $ref: '#/components/schemas/Reference' }
+    Item:
+      type: object
+      additionalProperties: false
+      required: [subject, quantity]
+      properties:
+        subject: { $ref: '#/components/schemas/Subject' }
+        quantity: { type: integer, minimum: 1, maximum: 99 }
+    Snapshot:
+      type: object
+      additionalProperties: false
+      required: [cartId, revision, items]
+      properties:
+        cartId: { type: string, format: uuid }
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        items: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/Item' } }
+    Intent:
+      type: object
+      additionalProperties: false
+      required: [cartId, operationId, revision, action, productId, variantId, quantity]
+      properties:
+        cartId: { type: string, format: uuid }
+        operationId: { type: string, format: uuid }
+        revision: { type: integer, minimum: 0, maximum: 9007199254740990 }
+        action: { enum: [ADD, REPLACE, REMOVE] }
+        productId: { $ref: '#/components/schemas/Reference' }
+        variantId: { $ref: '#/components/schemas/Reference' }
+        quantity: { type: integer, minimum: 0, maximum: 99 }
+      if:
+        properties: { action: { const: REMOVE } }
+      then:
+        properties: { quantity: { const: 0 } }
+      else:
+        properties: { quantity: { minimum: 1 } }

@@ -61,6 +61,14 @@
       [class.commercial-retry-idle]="!canRetryCommercial()"
       [attr.aria-disabled]="!canRetryCommercial()" (click)="retryCommercial()">Retry commercial details</button>
   </section>
+  <a routerLink="/cart">View Cart</a>
+  @if (cart.snapshot() && selectedVariantId()) {
+    <label for="add-quantity">Intended Cart quantity</label>
+    <input #addQuantity id="add-quantity" type="number" min="1" max="99" step="1" value="1">
+    <button type="button" [disabled]="cart.busy() || !!cart.uncertain() || cart.status() !== 'ready'"
+      (click)="addToCart(addQuantity.valueAsNumber)">Add to Cart</button>
+  }
+  @if (cart.message()) { <p role="status" aria-atomic="true">{{ cart.message() }}</p> }
   <div class="media">
     @for (image of media(); track image.mediaId) {
       <app-product-summary-image [media]="image" />

@@ -94,6 +94,18 @@ class ModuleArchitectureTest {
     }
 
     @Test
+    void cartIntentHasNoCrossOwnerDependencyOrProductionComposition() {
+        noClasses().that().resideInAPackage(ROOT_PACKAGE + ".cart..")
+                .should().dependOnClassesThat().resideInAnyPackage(ROOT_PACKAGE + ".product..",
+                        ROOT_PACKAGE + ".pricing..", ROOT_PACKAGE + ".inventory..", ROOT_PACKAGE + ".identity..",
+                        ROOT_PACKAGE + ".customer..")
+                .check(PRODUCTION_CLASSES);
+        noClasses().that().resideOutsideOfPackage(ROOT_PACKAGE + ".cart..")
+                .should().dependOnClassesThat().resideInAPackage(ROOT_PACKAGE + ".cart..")
+                .check(PRODUCTION_CLASSES);
+    }
+
+    @Test
     void reservationsHaveNoProductionCompositionOrPublicEntryPoint() {
         noClasses().should().dependOnClassesThat().haveSimpleName("ManageStockReservations")
                 .check(PRODUCTION_CLASSES);

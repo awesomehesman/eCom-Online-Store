@@ -7,6 +7,8 @@ import { ProductSummaryImageComponent } from '../../components/product-summary-i
 
 import { formatZarBasePrice } from '../../../../../data-access/catalogue/commercial-contract';
 
+import { CartClient } from '../../../../../data-access/cart/cart-client';
+
 type CommercialState = CommercialObservation | { readonly kind: 'selection' | 'loading' };
 const selectionRequired: CommercialState = { kind: 'selection' };
 const loadingCommercial: CommercialState = { kind: 'loading' };
@@ -19,6 +21,7 @@ const loadingCommercial: CommercialState = { kind: 'loading' };
   styleUrl: './product-detail.component.scss',
 })
 export class ProductDetailComponent {
+  protected readonly cart = inject(CartClient);
   private readonly route = inject(ActivatedRoute);
   private readonly api = inject(CatalogueApiClient);
   private readonly reload = new Subject<void>();
@@ -89,6 +92,14 @@ export class ProductDetailComponent {
     const selected = this.selectedVariantId();
     return product?.media.filter(image => image.variantId === undefined || image.variantId === selected) ?? [];
   });
+
+  constructor() { this.cart.refresh(); }
+
+  protected addToCart(quantity: number): void {
+    const productId = this.product()?.productId;
+    const variantId = this.selectedVariantId();
+    if (productId && variantId) this.cart.mutate('ADD', {productId, variantId}, quantity);
+  }
 
   protected retry(): void {
     this.heading().nativeElement.focus();
