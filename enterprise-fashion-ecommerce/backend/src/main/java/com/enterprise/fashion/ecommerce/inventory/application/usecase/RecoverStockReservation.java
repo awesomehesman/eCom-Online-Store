@@ -70,6 +70,7 @@ public final class RecoverStockReservation implements ControlledReservationRecov
                 || !binding.checkoutLine().equals(stored.reservation().checkout())
                 || binding.quantity() != stored.reservation().quantity()) return status(State.UNAVAILABLE);
         if (request.action() == Action.RECONCILE_RESERVE) return status(State.COMMITTED);
+        if (stored.converted()) return status(State.CONFLICT);
 
         Intent release = null;
         if (request.releaseOperation() != null) {

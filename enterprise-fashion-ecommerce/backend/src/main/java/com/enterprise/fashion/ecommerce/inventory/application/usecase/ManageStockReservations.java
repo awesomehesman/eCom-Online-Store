@@ -168,6 +168,7 @@ public final class ManageStockReservations {
             return store.append(grant, now, deadline, null) ? Mutation.COMMITTED : Mutation.CONFLICT;
         }
         if (existing == null) return Mutation.ABSENT;
+        if (existing.converted()) return Mutation.CONFLICT;
         var reservation = existing.reservation();
         if (!resource.equals(reservation.resource()) || !intent.checkout().equals(reservation.checkout())
                 || intent.quantity() != reservation.quantity()) return Mutation.CONFLICT;

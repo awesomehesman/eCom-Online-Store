@@ -3,6 +3,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { CartClient } from '../../../data-access/cart/cart-client';
 import { CheckoutClient, Attempt, Command } from '../../../data-access/checkout/checkout-client';
+import { PaymentClient, PurchaseCommand, PurchaseOutcome, PurchaseReview } from '../../../data-access/payment/payment-client';
 import { formatZarBasePrice } from '../../../data-access/catalogue/commercial-contract';
 
 @Component({
@@ -15,6 +16,22 @@ import { formatZarBasePrice } from '../../../data-access/catalogue/commercial-co
 export class CheckoutPageComponent {
   protected readonly cart = inject(CartClient);
   private readonly client = inject(CheckoutClient);
+  private readonly payment = inject(PaymentClient);
+  protected readonly purchaseBusy = signal(false);
+  private readonly review = signal<{cartId: string; checkoutId: string; revision: number; commercial: PurchaseReview} | null>(null);
+  private readonly purchase = signal<{cartId: string; checkoutId: string; operationId: string} | null>(null);
+  private readonly purchaseResult = signal<PurchaseOutcome | null>(null);
+  protected readonly currentPurchase = computed(() => {
+    const purchase = this.purchase();
+    return this.cart.status() === 'ready' && this.cart.snapshot()?.cartId === purchase?.cartId ? purchase : null;
+  });
+  protected readonly purchaseOffer = computed(() => {
+    const review = this.review();
+    const attempt = this.attempt();
+    return review && !this.currentPurchase() && attempt?.status === 'READY' && review.checkoutId === attempt.id
+      && review.revision === attempt.revision && review.cartId === this.cart.snapshot()?.cartId ? review : null;
+  });
+  protected readonly outcome = computed(() => this.currentPurchase() ? this.purchaseResult() : null);
   private readonly destruction = inject(DestroyRef);
   private readonly observed = signal<{cartId: string; attempt: Attempt | null} | null>(null);
   protected readonly attempt = computed(() => {
@@ -41,13 +58,20 @@ export class CheckoutPageComponent {
     effect(() => {
       const cart = this.cart.snapshot();
       const ready = this.cart.status() === 'ready';
-      if (ready && cart) untracked(() => this.check(cart.cartId));
+      if (ready && cart) untracked(() => {
+        if (this.purchase()?.cartId !== cart.cartId) {
+          this.purchase.set(this.savedPurchase(cart.cartId));
+          this.purchaseResult.set(null);
+        }
+        if (this.currentPurchase()) this.recoverPurchase();
+        else this.check(cart.cartId);
+      });
     });
   }
 
   protected begin(): void {
     const cart = this.cart.snapshot();
-    if (!cart || this.cart.uncertain() || this.uncertain()) return;
+    if (!cart || this.cart.uncertain() || this.uncertain() || this.currentPurchase()) return;
     if (!this.original || this.original.cartId !== cart.cartId || this.original.revision !== cart.revision) {
       this.original = {action: 'INITIATE', cartId: cart.cartId, revision: cart.revision, operationId: crypto.randomUUID()};
     }
@@ -69,6 +93,56 @@ export class CheckoutPageComponent {
     const cartId = this.cart.snapshot()?.cartId;
     if (cartId) this.check(cartId);
     else this.cart.refresh();
+  }
+
+  protected submitPurchase(): void {
+    const review = this.purchaseOffer();
+    if (!review || this.purchaseBusy()) return;
+    const scope = {cartId: review.cartId, checkoutId: review.checkoutId, operationId: crypto.randomUUID()};
+    this.purchase.set(scope);
+    this.purchaseResult.set(null);
+    try {
+      sessionStorage.setItem('purchase-recovery:' + scope.cartId, scope.checkoutId + ':' + scope.operationId);
+    } catch {
+      // Same-page recovery still has the exact original operation identity.
+    }
+    this.purchaseCommand({...scope, action: 'SUBMIT', revision: review.revision,
+      acknowledgement: review.commercial.evidence}, review.commercial.amount);
+  }
+
+  protected recoverPurchase(): void {
+    const scope = this.currentPurchase();
+    if (scope && !this.purchaseBusy()) this.purchaseCommand({...scope, action: 'OBSERVE'});
+  }
+
+  private savedPurchase(cartId: string) {
+    try {
+      const saved = sessionStorage.getItem('purchase-recovery:' + cartId);
+      const matches = saved?.match(/^([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}):([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/);
+      return matches && matches[0] === saved ? {cartId, checkoutId: matches[1], operationId: matches[2]} : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private purchaseCommand(command: PurchaseCommand, reviewedAmount?: string): void {
+    this.purchaseBusy.set(true);
+    this.payment.execute(command).pipe(takeUntilDestroyed(this.destruction)).subscribe(response => {
+      this.purchaseBusy.set(false);
+      if (this.currentPurchase()?.operationId !== ('operationId' in command ? command.operationId : null)) return;
+      this.purchaseResult.set(response && 'result' in response
+        && (!reviewedAmount || response.result.amount === reviewedAmount) ? response.result : null);
+    });
+  }
+
+  private requestFinalReview(cartId: string, attempt: Attempt): void {
+    this.review.set(null);
+    this.payment.execute({action: 'REVIEW', cartId, checkoutId: attempt.id, revision: attempt.revision})
+      .pipe(takeUntilDestroyed(this.destruction)).subscribe(response => {
+        if (response && 'review' in response) this.review.set({
+          cartId, checkoutId: attempt.id, revision: attempt.revision, commercial: response.review,
+        });
+      });
   }
 
   private check(cartId: string): void {
@@ -130,6 +204,7 @@ export class CheckoutPageComponent {
       if (result?.status !== 'RECOVERY_REQUIRED' && result?.status !== 'RESERVING') this.clearRecovery(command.cartId);
       this.uncertain.set(false);
       this.observed.set({cartId: command.cartId, attempt: result});
+      if (result?.status === 'READY' && !this.currentPurchase()) this.requestFinalReview(command.cartId, result);
       if (result?.status === 'CANCELLED' || result?.status === 'INVALIDATED') this.original = undefined;
       const text = result === null ? 'No active Checkout.' : ({
         INITIATED: 'Checkout initiated.',

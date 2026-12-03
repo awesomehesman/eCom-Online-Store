@@ -131,19 +131,34 @@ records the December disposition and leaves the November integration history int
   The working-tree build configuration, dependency lock, verification
   metadata and Wrapper files were preserved.
 
-### Effectiveness
+### Admission deferred for PRODUCT-05
 
-The existing Accepted decision and its 8.14.7 version amendment retain
-their effect until the 8.14.8 amendment completes applicable review and
-authorized integration. Technical validation and the conditional founder
-disposition are recorded. Focused review of this amendment under
-[Security Standards §40](../../.ai/core/SECURITY-STANDARDS.md#40-security-review-gates)
-and [AGENTS §13.4](../../.ai/core/AGENTS.md#134-review-expectations),
-including any required independent or specialist concurrence, is outstanding.
-No independent review or production release authority is claimed. Only the
-exact Gradle 8.14.8 version is in scope. Java 21, Spring Boot 3.5.16,
-repository restrictions, locking, strict verification and Wrapper integrity
-remain binding.
+Gradle 8.14.7 remains the effective release. Restore the exact Wrapper
+admitted through [PR #324](https://github.com/awesomehesman/eCom-Online-Store/pull/324)
+from commit `8d00ca6`, retaining the existing strict dependency verification
+and lock state. This action preserves the prospective 8.14.8 disposition and
+candidate evidence above as history. Merging PRODUCT-05 does not admit 8.14.8.
+A later, separately authorized baseline change must record applicable review,
+required checks, authorized integration and prospective effectiveness.
+
+#### Controlled build security triage
+
+[GHSA-35pj-rg5r-8rpv](https://github.com/gradle/gradle/security/advisories/GHSA-35pj-rg5r-8rpv)
+affects 8.14.7 on build hosts where another local user can reach the daemon
+registry during creation. Use the publisher's owner-only Gradle user-home
+mitigation in a fresh private directory. Offline execution and
+`--no-daemon` alone do not establish that isolation. Shared or uncontrolled
+build environments remain outside this assessment and require their own
+mitigation evidence before reliance.
+
+The frozen repository configuration uses HTTPS Maven repositories, contains
+no SNAPSHOT lock entries, and declares no Gradle TestKit dependency. These
+facts bound the exposure to the other three advisories listed above for the
+controlled offline build. Reassess if repository transports, lock state,
+TestKit usage or build-host isolation change. Under Security Standards
+§§26 and 38 this is a scope-specific mitigation and reachability assessment.
+The advisories remain applicable to the affected Gradle versions and this
+record grants no Security Exception, risk acceptance or production release.
 
 ## Alternatives Considered
 

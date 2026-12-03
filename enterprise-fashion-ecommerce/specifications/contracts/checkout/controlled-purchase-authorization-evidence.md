@@ -1,6 +1,6 @@
 ---
 title: Controlled PRODUCT-05 Purchase Authorization Evidence
-version: 0.1.1
+version: 0.1.2
 status: Draft
 owner: Checkout
 last_updated: 2026-12-03
@@ -84,13 +84,16 @@ It does not hash a downloaded distribution ZIP.
 now records the founder's 2026-12-03 prospective Engineering and Security
 **CONFIRM WITH CONDITIONS** and the candidate verification results. The
 downloaded distribution matched the publisher digest, Java 21 strict backend
-validation passed, and local lock and ordinary JAR checks passed. The
-8.14.7 version remains effective pending applicable review and authorized
-integration. PRODUCT-05A backend implementation remains gated on effectiveness.
+validation passed, and local lock and ordinary JAR checks passed. The 8.14.7 version remains effective. The 8.14.8 candidate is deferred
+outside PRODUCT-05 integration. PRODUCT-05A backend implementation requires
+restoration and verification of the exact 8.14.7 baseline, including the
+scope-specific build-host mitigation recorded in DEC-0001. Keep Java 21,
+strict verification and unchanged dependency locks.
 
 ## Revision history
 
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
+| 0.1.2 | 2026-12-03 | Draft | Linked the effective 8.14.7 restoration path and deferred 8.14.8 admission without changing controlled purchase authority. |
 | 0.1.1 | 2026-12-03 | Draft | Linked the prospective Gradle 8.14.8 disposition and verified candidate evidence while preserving the effectiveness gate. |
 | 0.1.0 | 2026-12-03 | Draft | Recorded founder authorization for 05-D01–05-D04, the 05-D05 provider readiness direction and the unresolved exact Gradle baseline. |
