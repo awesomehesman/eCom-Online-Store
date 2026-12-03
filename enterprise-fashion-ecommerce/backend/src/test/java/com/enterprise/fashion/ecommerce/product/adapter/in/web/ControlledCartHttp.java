@@ -130,12 +130,12 @@ final class ControlledCartHttp {
         }
     }
 
-    private static String string(JsonNode body, String key) {
+    static String string(JsonNode body, String key) {
         if (!body.path(key).isTextual()) throw new IllegalArgumentException("Invalid Cart field");
         return body.path(key).textValue();
     }
 
-    private JsonNode body(HttpServletRequest request) throws IOException {
+    JsonNode body(HttpServletRequest request) throws IOException {
         if (!request.getParameterMap().isEmpty() || request.getContentType() == null
                 || !MediaType.APPLICATION_JSON.isCompatibleWith(MediaType.parseMediaType(request.getContentType()))) {
             throw new IllegalArgumentException("Invalid Cart request");
@@ -154,7 +154,7 @@ final class ControlledCartHttp {
         return body;
     }
 
-    private Owner owner(HttpServletRequest request) {
+    Owner owner(HttpServletRequest request) {
         Cookie[] cookies = request.getCookies();
         if (cookies == null) return null;
         var matching = Arrays.stream(cookies).filter(cookie -> COOKIE.equals(cookie.getName())).toList();
@@ -166,21 +166,26 @@ final class ControlledCartHttp {
         }
     }
 
-    private static UUID exactUuid(String value) {
+    static UUID exactUuid(String value) {
         UUID id = UUID.fromString(value);
         if (!id.toString().equals(value)) throw new IllegalArgumentException("Invalid Cart identifier");
         return id;
     }
 
-    private boolean sameOrigin(HttpServletRequest request) {
+    boolean matchesCart(Owner owner, UUID cartId) {
+        var snapshot = cart.read(owner);
+        return snapshot != null && snapshot.cartId().equals(cartId);
+    }
+
+    boolean sameOrigin(HttpServletRequest request) {
         return origin != null && origin.equals(request.getHeader("Origin"));
     }
 
-    private static ResponseEntity<?> ok(HttpServletRequest request, Object value) {
+    static ResponseEntity<?> ok(HttpServletRequest request, Object value) {
         return ResponseEntity.ok().headers(ProductCatalogueController.headers(correlation(request)))
                 .contentType(MediaType.APPLICATION_JSON).body(value);
     }
-    private static ResponseEntity<?> problem(HttpServletRequest request, int status) {
+    static ResponseEntity<?> problem(HttpServletRequest request, int status) {
         return ProductCatalogueController.problem(status, correlation(request));
     }
     private static String correlation(HttpServletRequest request) {

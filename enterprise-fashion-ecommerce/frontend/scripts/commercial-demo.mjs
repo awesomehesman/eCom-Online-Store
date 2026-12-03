@@ -46,7 +46,7 @@ try {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const path = decodeURIComponent(new URL(req.url, 'https://127.0.0.1').pathname);
-      const cart = /^\/api\/v1\/cart(?:\/(?:bootstrap|operations|reconcile))?$/.test(path);
+      const cart = path === '/api/v1/checkout' || /^\/api\/v1\/cart(?:\/(?:bootstrap|operations|reconcile))?$/.test(path);
       if (req.method !== 'GET' && !(cart && req.method === 'POST')) { res.writeHead(405).end(); return; }
       if (cart || path === '/api/v1/products' || path.startsWith('/api/v1/products/')) {
         if (req.method === 'POST' && !/^[1-9]\d{0,3}$/.test(req.headers['content-length'] ?? '')) {

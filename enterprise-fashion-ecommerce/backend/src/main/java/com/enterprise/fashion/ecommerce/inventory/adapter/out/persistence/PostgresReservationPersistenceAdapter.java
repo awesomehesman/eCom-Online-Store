@@ -13,6 +13,10 @@ import java.util.UUID;
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationAuthority.Action;
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationAuthority.Grant;
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationAuthority.Intent;
+import com.enterprise.fashion.ecommerce.inventory.application.api.ControlledReservationRecovery;
+import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationRecoveryStore;
+import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationRecoveryAuthority;
+import com.enterprise.fashion.ecommerce.inventory.application.port.out.StockInitializationAuthority.Approval;
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationPersistencePort;
 import com.enterprise.fashion.ecommerce.inventory.domain.model.InventoryResourceReference;
 import com.enterprise.fashion.ecommerce.inventory.domain.model.Stock;
@@ -21,7 +25,7 @@ import com.enterprise.fashion.ecommerce.inventory.domain.model.StockReservation;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-public final class PostgresReservationPersistenceAdapter implements ReservationPersistencePort {
+public final class PostgresReservationPersistenceAdapter implements ReservationPersistencePort, ReservationRecoveryStore {
     private final JdbcClient jdbc;
 
     public PostgresReservationPersistenceAdapter(JdbcClient jdbc) {
@@ -98,7 +102,40 @@ public final class PostgresReservationPersistenceAdapter implements ReservationP
             throw new IllegalArgumentException("Current reservation authority required");
         }
         var context = grant.context();
-        var intent = context.intent();
+        return appendEffect(context.intent(), time, expiresAt, creationOperation, grant.actor(),
+                grant.assignment(), grant.assurance(), grant.decision(), grant.approval(),
+                context.policy().reference(), context.product().representationRevision(), context.location().reference());
+    }
+
+    @Override
+    public boolean appendRecoveredRelease(Intent intent, ReservationRecoveryAuthority.Grant grant, Instant time,
+            Instant expiry, UUID creationOperation) {
+        transaction();
+        var request = grant.request();
+        var binding = request.binding();
+        if (request.action() != ControlledReservationRecovery.Action.RELEASE || !grant.permits(request)
+                || !intent.action().name().equals("RELEASE") || !intent.operation().equals(request.releaseOperation())
+                || !intent.correlation().equals(request.releaseCorrelation())
+                || !creationOperation.equals(binding.creationOperation())
+                || !intent.reservation().equals(binding.reservation()) || !intent.checkout().equals(binding.checkoutLine())
+                || intent.quantity() != binding.quantity()
+                || !intent.resource().association().productReference().equals(binding.productId())
+                || !intent.resource().association().variantReference().equals(binding.variantId())
+                || !intent.resource().location().equals(binding.location())) {
+            throw new IllegalArgumentException("Exact recovery authority required");
+        }
+        var original = jdbc.sql("""
+                SELECT policy_reference, product_revision, location_evidence FROM inventory.reservation_operation
+                WHERE operation_id = :operation AND action = 'RESERVE'
+                """).param("operation", creationOperation).query((row, index) ->
+                        new String[] {row.getString(1), row.getString(2), row.getString(3)}).single();
+        return appendEffect(intent, time, expiry, creationOperation, grant.actor(), grant.assignment(),
+                grant.assurance(), grant.decision(), grant.approval(), original[0], original[1], original[2]);
+    }
+
+    private boolean appendEffect(Intent intent, Instant time, Instant expiresAt, UUID creationOperation, UUID actor,
+            String assignment, String assurance, String decision, Approval approval, String policy,
+            String revision, String locationEvidence) {
         return forResource("""
                 INSERT INTO inventory.reservation_operation (
                     operation_id, action, reservation_id, product_reference, variant_reference, location_reference,
@@ -113,11 +150,11 @@ public final class PostgresReservationPersistenceAdapter implements ReservationP
                 .param("reservation", intent.reservation()).param("product", intent.resource().association().productReference())
                 .param("checkout", intent.checkout()).param("quantity", intent.quantity()).param("time", timestamp(time))
                 .param("expires", timestamp(expiresAt)).param("creation", creationOperation).param("correlation", intent.correlation())
-                .param("actor", grant.actor()).param("assignment", grant.assignment()).param("assurance", grant.assurance())
-                .param("decision", grant.decision()).param("approver", grant.approval() == null ? null : grant.approval().principal())
-                .param("approval", grant.approval() == null ? null : grant.approval().reference())
-                .param("policy", context.policy().reference()).param("revision", context.product().representationRevision())
-                .param("locationEvidence", context.location().reference()).update() == 1;
+                .param("actor", actor).param("assignment", assignment).param("assurance", assurance)
+                .param("decision", decision).param("approver", approval == null ? null : approval.principal())
+                .param("approval", approval == null ? null : approval.reference())
+                .param("policy", policy).param("revision", revision)
+                .param("locationEvidence", locationEvidence).update() == 1;
     }
 
     private JdbcClient.StatementSpec forResource(String statement, Resource resource) {

@@ -22,6 +22,7 @@
 @if (cart.snapshot(); as current) {
   <button type="button" [disabled]="cart.busy()" (click)="refresh()">Refresh Cart observations</button>
   @if (!current.items.length) { <p>Your Cart is empty.</p> }
+  @else { <a routerLink="/checkout">Proceed to controlled Checkout</a> }
   <ul>
     @for (line of lines(); track line.item.subject.productId + '/' + line.item.subject.variantId; let i = $index) {
       @let subject = line.item.subject;

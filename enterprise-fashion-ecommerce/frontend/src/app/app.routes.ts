@@ -20,6 +20,12 @@ export const routes: Routes = [
     loadComponent: () => import('./storefront/features/cart/cart-page.component').then(m => m.CartPageComponent),
   },
   {
+    path: 'checkout',
+    title: 'Controlled Checkout',
+    loadComponent: () => import('./storefront/features/checkout/checkout-page.component')
+      .then(m => m.CheckoutPageComponent),
+  },
+  {
     path: '**',
     title: 'Page not available',
     loadComponent: () => import('./pages/not-found/page-not-found.component').then(m => m.PageNotFound),

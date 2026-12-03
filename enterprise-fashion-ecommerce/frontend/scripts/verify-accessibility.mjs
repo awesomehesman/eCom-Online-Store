@@ -248,7 +248,26 @@ async function verifyCartDemo() {
   await click('Refresh Cart observations');
   await waitFor("document.querySelector('main')?.textContent.includes('1\u00a0275,75')"
     + " && [...document.querySelectorAll('main li')].every(line => line.textContent.includes('In stock'))");
+  await page('/checkout');
+  await ready('Controlled Checkout');
+  await click('Begin Checkout');
+  await waitFor("document.querySelector('main')?.textContent.includes('Review and acknowledge')");
+  await click('Acknowledge Base Prices');
+  await waitFor("document.querySelector('main')?.textContent.includes('Controlled readiness confirmed')");
+  await page('/checkout');
+  await waitFor("document.querySelector('main')?.textContent.includes('Controlled readiness confirmed')");
+  await click('Cancel Checkout');
+  await waitFor("document.querySelector('main')?.textContent.includes('No unresolved holds remain')");
+  await click('Begin another Checkout');
+  await waitFor("document.querySelector('main')?.textContent.includes('Review and acknowledge')");
+  await click('Acknowledge Base Prices');
+  await waitFor("document.querySelector('main')?.textContent.includes('Controlled readiness confirmed')");
   await signalDemo('withdraw-demo-coat', 'coat-withdrawn');
+  await click('Check current Checkout');
+  await waitFor("document.querySelector('main')?.textContent.includes('Product eligibility was lost. Checkout ended. No unresolved holds remain.')");
+  console.log('PASS: real Checkout acknowledgement, two holds, refresh, cancellation and withdrawal compensation');
+  await page('/cart');
+  await ready('Cart');
   await click('Refresh Cart observations');
   await waitFor("[...document.querySelectorAll('main li')].filter(line => line.textContent.includes('Product details not confirmed')).length === 2"
     + " && !document.querySelector('main')?.textContent.includes('In stock')");
