@@ -1,0 +1,30 @@
+<a routerLink="/cart">Return to Cart</a>
+<h1>Controlled Checkout</h1>
+<p>Base Prices are observations. This demo establishes no payable total or purchase permission.</p>
+<p role="status" aria-atomic="true">{{ message() }}</p>
+@if (cart.status() === 'concealed' || cart.status() === 'error') {
+  <p>Checkout requires an authorized controlled Cart.</p>
+}
+@if (cart.snapshot(); as current) {
+  <button type="button" (click)="observe()" [disabled]="waiting()">Check current Checkout</button>
+  @if (!attempt() && !uncertain() && current.items.length > 0) {
+    <button type="button" (click)="begin()" [disabled]="waiting() || !!cart.uncertain()">Begin Checkout</button>
+  }
+}
+@if (attempt(); as observed) {
+  <ul>
+    @for (line of observed.lines; track line.productId + '/' + line.variantId) {
+      <li>Product {{ line.productId }}, Variant {{ line.variantId }}, intended quantity {{ line.quantity }}.
+        @if (line.basePrice; as price) { Base Price {{ format(price) }}. }
+      </li>
+    }
+  </ul>
+  @if (observed.status === 'ACKNOWLEDGEMENT_REQUIRED') {
+    <button type="button" (click)="acknowledge(observed)">Acknowledge Base Prices</button>
+  }
+  @if (observed.status === 'CANCELLED' || observed.status === 'INVALIDATED') {
+    <button type="button" (click)="begin()">Begin another Checkout</button>
+  } @else if (observed.status !== 'RECOVERY_REQUIRED') {
+    <button type="button" (click)="cancel(observed)">Cancel Checkout</button>
+  }
+}

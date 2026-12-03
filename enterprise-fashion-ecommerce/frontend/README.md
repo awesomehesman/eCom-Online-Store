@@ -772,3 +772,18 @@ and establishes no guarantee or purchase eligibility.
 commercial storefront journey. Ctrl+C stops the runner and Testcontainers
 cleans up the disposable database. Operational Guest and Customer Cart
 ownership and applicable independent review remain gated.
+
+## Controlled Checkout
+
+The existing isolated runner also supports [controlled Checkout](../specifications/contracts/checkout/controlled-checkout-contract.md).
+Open the protected demo Cart, add an eligible Variant and use **Proceed to
+controlled Checkout**. Begin Checkout, review the observed Base Prices and
+acknowledge them to request Inventory-owned reservations. **Check current
+Checkout** reconciles pending effects and revalidates current readiness.
+Refresh to read the durable attempt. **Cancel Checkout** requests release
+of its confirmed holds and retains unresolved recovery where required.
+
+Use `node scripts/commercial-demo.mjs --verify` for the isolated browser
+journey. The display conveys no purchase permission, price guarantee or
+payable amount. Operational owner, duration and location policies, Payment
+and Order remain outside this fixture.

@@ -1,0 +1,152 @@
+openapi: 3.1.0
+info:
+  title: Controlled Checkout
+  version: 0.1.0
+  description: Draft for the isolated test runtime only.
+paths:
+  /api/v1/checkout:
+    post:
+      operationId: coordinateControlledCheckout
+      description: Requires the exact isolated HTTPS Origin. OBSERVE may advance pending recovery and requires CSRF.
+      security: [{ cartGrant: [], csrf: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/Observe'
+                - $ref: '#/components/schemas/Initiate'
+                - $ref: '#/components/schemas/Acknowledge'
+                - $ref: '#/components/schemas/Cancel'
+      responses:
+        '200':
+          description: Correlated historical initiation receipt or action-specific current outcome.
+          headers: &safeHeaders
+            Cache-Control: { schema: { const: no-store } }
+            X-Correlation-ID: { schema: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Observation' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+components:
+  securitySchemes:
+    cartGrant: { type: apiKey, in: cookie, name: __Host-controlled-cart }
+    csrf: { type: apiKey, in: header, name: X-XSRF-TOKEN }
+  responses:
+    Problem:
+      description: Safe request, authorization, conflict or availability outcome.
+      headers: *safeHeaders
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [type, title, status, correlationId]
+            properties:
+              type: { const: 'about:blank' }
+              title: { type: string }
+              status: { enum: [400, 403, 404, 409, 503] }
+              correlationId: { type: string }
+  schemas:
+    Id: { type: string, format: uuid }
+    Revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+    Reference: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+    Observe:
+      type: object
+      additionalProperties: false
+      required: [action, cartId]
+      dependentRequired:
+        checkoutId: [initiationId]
+        initiationId: [checkoutId]
+      properties:
+        action: { const: OBSERVE }
+        cartId: { $ref: '#/components/schemas/Id' }
+        checkoutId: { $ref: '#/components/schemas/Id' }
+        initiationId: { $ref: '#/components/schemas/Id' }
+    Initiate:
+      type: object
+      additionalProperties: false
+      required: [action, cartId, revision, operationId]
+      properties:
+        action: { const: INITIATE }
+        cartId: { $ref: '#/components/schemas/Id' }
+        revision: { $ref: '#/components/schemas/Revision' }
+        operationId: { $ref: '#/components/schemas/Id' }
+    Acknowledge:
+      type: object
+      additionalProperties: false
+      required: [action, cartId, checkoutId, initiationId, revision, quote]
+      properties:
+        action: { const: ACKNOWLEDGE }
+        cartId: { $ref: '#/components/schemas/Id' }
+        checkoutId: { $ref: '#/components/schemas/Id' }
+        initiationId: { $ref: '#/components/schemas/Id' }
+        revision: { $ref: '#/components/schemas/Revision' }
+        quote: { $ref: '#/components/schemas/Id' }
+    Cancel:
+      type: object
+      additionalProperties: false
+      required: [action, cartId, checkoutId, initiationId, revision]
+      properties:
+        action: { const: CANCEL }
+        cartId: { $ref: '#/components/schemas/Id' }
+        checkoutId: { $ref: '#/components/schemas/Id' }
+        initiationId: { $ref: '#/components/schemas/Id' }
+        revision: { $ref: '#/components/schemas/Revision' }
+    Observation:
+      type: object
+      additionalProperties: false
+      required: [cartId, action, requestRevision, requestQuote, attempt]
+      properties:
+        cartId: { $ref: '#/components/schemas/Id' }
+        action: { enum: [OBSERVE, INITIATE, ACKNOWLEDGE, CANCEL] }
+        requestRevision:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/Revision'
+        requestQuote:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/Id'
+        attempt:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/Attempt'
+    Attempt:
+      type: object
+      additionalProperties: false
+      required: [id, initiationId, cartRevision, revision, status, reason, quote, lines]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        initiationId: { $ref: '#/components/schemas/Id' }
+        revision: { $ref: '#/components/schemas/Revision' }
+        cartRevision: { $ref: '#/components/schemas/Revision' }
+        status: { enum: [INITIATED, ACKNOWLEDGEMENT_REQUIRED, RESERVING, READY, RECOVERY_REQUIRED, CANCELLED, INVALIDATED] }
+        reason:
+          enum: [null, CUSTOMER_CANCELLED, CART_CHANGED, PRICE_CHANGED, PRODUCT_INELIGIBLE, PRODUCT_CHANGED,
+            RESERVATION_ENDED, EVIDENCE_UNAVAILABLE, ALLOCATION_FAILED]
+        quote:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/Id'
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [productId, variantId, quantity, basePrice]
+            properties:
+              productId: { $ref: '#/components/schemas/Reference' }
+              variantId: { $ref: '#/components/schemas/Reference' }
+              quantity: { type: integer, minimum: 1, maximum: 99 }
+              basePrice:
+                oneOf:
+                  - type: 'null'
+                  - { type: string, pattern: '^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$' }

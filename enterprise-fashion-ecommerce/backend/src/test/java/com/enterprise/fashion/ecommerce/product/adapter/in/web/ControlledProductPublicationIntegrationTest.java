@@ -3,6 +3,7 @@ package com.enterprise.fashion.ecommerce.product.adapter.in.web;
 import java.awt.image.BufferedImage;
 import com.enterprise.fashion.ecommerce.cart.adapter.out.PostgresControlledCart;
 import com.enterprise.fashion.ecommerce.cart.application.ControlledCart;
+import com.enterprise.fashion.ecommerce.checkout.application.ControlledCheckout;
 import com.enterprise.fashion.ecommerce.cart.application.ControlledCart.Intent;
 import com.enterprise.fashion.ecommerce.cart.application.ControlledCart.Outcome;
 import com.enterprise.fashion.ecommerce.cart.application.ControlledCart.Owner;
@@ -28,6 +29,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.imageio.ImageIO;
 
+import com.enterprise.fashion.ecommerce.inventory.application.port.out.StockInitializationAuthority.ApprovalRequirement;
+import com.enterprise.fashion.ecommerce.inventory.application.port.out.StockInitializationAuthority.Currentness;
+import com.enterprise.fashion.ecommerce.inventory.application.usecase.RecoverStockReservation;
+import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationRecoveryAuthority;
+import com.enterprise.fashion.ecommerce.inventory.application.api.ControlledReservationRecovery.Request;
+import com.enterprise.fashion.ecommerce.inventory.application.api.ControlledReservationRecovery.Binding;
+import com.enterprise.fashion.ecommerce.inventory.application.api.ControlledReservationRecovery;
 import com.enterprise.fashion.ecommerce.inventory.adapter.out.persistence.PostgresReservationPersistenceAdapter;
 import com.enterprise.fashion.ecommerce.inventory.adapter.out.persistence.PostgresStockPersistenceAdapter;
 import com.enterprise.fashion.ecommerce.inventory.application.port.out.ReservationAuthority;
@@ -266,11 +274,384 @@ class ControlledProductPublicationIntegrationTest {
                 .replace("/" + POSTGRESQL.getDatabaseName(), "/controlled_cart_v23_upgrade"),
                 POSTGRESQL.getUsername(), POSTGRESQL.getPassword());
         org.flywaydb.core.Flyway.configure().dataSource(source).target("23").load().migrate();
-        var upgrade = org.flywaydb.core.Flyway.configure().dataSource(source).load();
+        var upgrade = org.flywaydb.core.Flyway.configure().dataSource(source).target("24").load();
         assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(1);
         upgrade.validate();
         assertThat(JdbcClient.create(source).sql("SELECT count(*) FROM cart.purchase_intent").query(Long.class).single())
                 .isZero();
+    }
+
+    @Test
+    void v25AddsOnlyEmptyCheckoutStateToExistingV24() {
+        jdbc.sql("CREATE DATABASE controlled_checkout_v24_upgrade").update();
+        var source = new org.springframework.jdbc.datasource.DriverManagerDataSource(POSTGRESQL.getJdbcUrl()
+                .replace("/" + POSTGRESQL.getDatabaseName(), "/controlled_checkout_v24_upgrade"),
+                POSTGRESQL.getUsername(), POSTGRESQL.getPassword());
+        org.flywaydb.core.Flyway.configure().dataSource(source).target("24").load().migrate();
+        var upgrade = org.flywaydb.core.Flyway.configure().dataSource(source).load();
+        assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(1);
+        upgrade.validate();
+        assertThat(JdbcClient.create(source).sql("SELECT count(*) FROM checkout.attempt_revision").query(Long.class).single())
+                .isZero();
+    }
+
+    @Test
+    void checkoutReconstructsExactAcknowledgedHoldAndCompensatesAfterCartChange() throws Exception {
+        var product = fixture("controlled-z-checkout-reconstruction");
+        publish(product);
+        var variant = product.variants().getFirst().id();
+        var resource = commercial.stock(product.id(), variant);
+        commercial.price(product.id(), variant, BasePriceAuthorizationPort.Action.INITIALIZE, null, "125.50");
+        var owner = new Owner(UUID.randomUUID());
+        var cart = controlledCart(jdbc, transactionManager, catalogue);
+        var created = cart.provision(owner);
+        var subject = new ControlledCart.Subject(product.id().value(), variant.value());
+        assertThat(cart.mutate(owner, cartIntent(0, ControlledCart.Action.ADD, subject, 4))).isEqualTo(Outcome.COMMITTED);
+        var scope = new com.enterprise.fashion.ecommerce.checkout.application.ControlledCheckout.Context(owner.id(), created.cartId());
+        var checkout = new CheckoutFixture(jdbc, transactionManager, json, catalogue, commercial).checkout;
+        var operation = UUID.randomUUID();
+        ControlledCheckout.Attempt quote;
+        var start = new CountDownLatch(1);
+        try (var callers = Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<ControlledCheckout.Attempt> initiate = () -> {
+                await(start);
+                return checkout.initiate(scope, operation, 1);
+            };
+            var first = callers.submit(initiate);
+            var second = callers.submit(initiate);
+            start.countDown();
+            quote = first.get(10, TimeUnit.SECONDS);
+            assertThat(second.get(10, TimeUnit.SECONDS).id()).isEqualTo(quote.id());
+        }
+        assertThat(quote.status()).isEqualTo(ControlledCheckout.Status.INITIATED);
+        assertThat(checkout.initiate(scope, operation, 1)).isEqualTo(quote);
+        assertThatThrownBy(() -> checkout.initiate(scope, operation, 2)).isInstanceOf(ControlledCheckout.Conflict.class);
+        quote = checkout.inspect(scope, quote.id());
+        assertThatThrownBy(() -> checkout.initiate(scope, UUID.randomUUID(), 1))
+                .isInstanceOf(ControlledCheckout.Conflict.class);
+        var ready = checkout.acknowledge(scope, quote.id(), quote.revision(), quote.quote());
+        assertThat(ready.status().name()).isEqualTo("READY");
+        assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(16);
+        var reconstructed = new CheckoutFixture(jdbc, transactionManager, json, catalogue, commercial).checkout;
+        assertThat(reconstructed.inspect(scope, ready.id()).status().name()).isEqualTo("READY");
+        assertThatThrownBy(() -> reconstructed.inspect(
+                new com.enterprise.fashion.ecommerce.checkout.application.ControlledCheckout.Context(UUID.randomUUID(), created.cartId()),
+                ready.id())).isInstanceOf(com.enterprise.fashion.ecommerce.checkout.application.ControlledCheckout.Absent.class);
+        assertThat(cart.mutate(owner, cartIntent(1, ControlledCart.Action.REPLACE, subject, 2))).isEqualTo(Outcome.COMMITTED);
+        assertThat(reconstructed.inspect(scope, ready.id()).status().name()).isEqualTo("INVALIDATED");
+        assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(20);
+    }
+
+    @Test
+    void checkoutCompensatesPartialAllocationAndRejectsChangedPriceAcknowledgement() throws Exception {
+        var product = fixture("controlled-z-checkout-compensation", false, true);
+        publish(product);
+        var variants = product.variants().stream().map(ProductVariant::id)
+                .sorted(java.util.Comparator.comparing(ProductVariantId::value)).toList();
+        var first = variants.getFirst();
+        var resource = commercial.stock(product.id(), first);
+        var laterResource = commercial.stock(product.id(), variants.getLast());
+        var initial = commercial.price(product.id(), first, BasePriceAuthorizationPort.Action.INITIALIZE, null, "100");
+        commercial.price(product.id(), variants.getLast(), BasePriceAuthorizationPort.Action.INITIALIZE, null, "110");
+        var owner = new Owner(UUID.randomUUID());
+        var cart = controlledCart(jdbc, transactionManager, catalogue);
+        var created = cart.provision(owner);
+        for (int index = 0; index < variants.size(); index++) {
+            assertThat(cart.mutate(owner, cartIntent(index, ControlledCart.Action.ADD,
+                    new ControlledCart.Subject(product.id().value(), variants.get(index).value()), index == 0 ? 4 : 21)))
+                    .isEqualTo(Outcome.COMMITTED);
+        }
+        var scope = new com.enterprise.fashion.ecommerce.checkout.application.ControlledCheckout.Context(owner.id(), created.cartId());
+        var checkout = new CheckoutFixture(jdbc, transactionManager, json, catalogue, commercial).checkout;
+        var initiated = checkout.initiate(scope, UUID.randomUUID(), 2);
+        var quote = checkout.inspect(scope, initiated.id());
+        commercial.price(product.id(), first, BasePriceAuthorizationPort.Action.REPLACE, initial, "105");
+        assertThatThrownBy(() -> checkout.acknowledge(scope, quote.id(), quote.revision(), quote.quote()))
+                .isInstanceOf(com.enterprise.fashion.ecommerce.checkout.application.ControlledCheckout.Conflict.class);
+        var changed = checkout.inspect(scope, quote.id());
+        assertThat(changed.quote()).isNotEqualTo(quote.quote());
+        var result = checkout.acknowledge(scope, changed.id(), changed.revision(), changed.quote());
+        assertThat(result.status()).isEqualTo(ControlledCheckout.Status.INVALIDATED);
+        assertThat(result.reason()).isEqualTo(ControlledCheckout.Reason.ALLOCATION_FAILED);
+        assertThat(result.lines()).extracting(ControlledCheckout.Line::stage)
+                .containsExactly(ControlledCheckout.Stage.CLEARED, ControlledCheckout.Stage.CLEARED);
+        assertThat(commercial.inventory.available(laterResource).quantity()).isEqualTo(20);
+        assertThat(jdbc.sql("SELECT count(*) FROM inventory.reservation_operation WHERE reservation_id = :id")
+                .param("id", result.lines().getLast().reservation()).query(Long.class).single()).isZero();
+        assertThat(checkout.initiate(scope, UUID.randomUUID(), 2).id()).isNotEqualTo(result.id());
+        assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(20);
+        assertThat(jdbc.sql("SELECT action FROM inventory.reservation_operation WHERE variant_reference = :variant")
+                .param("variant", first.value()).query(String.class).list()).containsExactlyInAnyOrder("RESERVE", "RELEASE");
+    }
+
+    @Test
+    void checkoutReconcilesCommittedButUnacknowledgedReserveAndReleaseAfterWithdrawal() throws Exception {
+        var product = fixture("controlled-z-checkout-uncertain");
+        var acceptance = accept(product);
+        var publication = command(product);
+        authority.grant(publication, Action.PUBLISH, acceptance.operation());
+        assertThat(operations.publish(publication, acceptance.operation())).isEqualTo(Mutation.COMMITTED);
+        var variant = product.variants().getFirst().id();
+        var resource = commercial.stock(product.id(), variant);
+        commercial.price(product.id(), variant, BasePriceAuthorizationPort.Action.INITIALIZE, null, "125.50");
+        var owner = new Owner(UUID.randomUUID());
+        var cart = controlledCart(jdbc, transactionManager, catalogue);
+        var persisted = cart.provision(owner);
+        var subject = new ControlledCart.Subject(product.id().value(), variant.value());
+        assertThat(cart.mutate(owner, cartIntent(0, ControlledCart.Action.ADD, subject, 4))).isEqualTo(Outcome.COMMITTED);
+        var scope = new ControlledCheckout.Context(owner.id(), persisted.cartId());
+        var checkout = new CheckoutFixture(jdbc, transactionManager, json, catalogue, commercial, delegate ->
+                new ControlledCheckout.Inventory() {
+                    @Override public ControlledCheckout.Hold reserve(ControlledCheckout.Attempt attempt, ControlledCheckout.Line line) {
+                        assertThat(delegate.reserve(attempt, line).state()).isEqualTo(ControlledCheckout.HoldState.COMMITTED);
+                        return new ControlledCheckout.Hold(ControlledCheckout.HoldState.UNKNOWN, null);
+                    }
+                    @Override public ControlledCheckout.Hold observe(ControlledCheckout.Attempt attempt, ControlledCheckout.Line line) {
+                        return delegate.observe(attempt, line);
+                    }
+                    @Override public ControlledCheckout.Hold reconcileReserve(ControlledCheckout.Attempt attempt, ControlledCheckout.Line line) {
+                        return delegate.reconcileReserve(attempt, line);
+                    }
+                    @Override public ControlledCheckout.Hold release(ControlledCheckout.Attempt attempt, ControlledCheckout.Line line) {
+                        assertThat(delegate.release(attempt, line).state()).isEqualTo(ControlledCheckout.HoldState.COMMITTED);
+                        return new ControlledCheckout.Hold(ControlledCheckout.HoldState.UNKNOWN, null);
+                    }
+                    @Override public ControlledCheckout.Hold reconcileRelease(ControlledCheckout.Attempt attempt, ControlledCheckout.Line line) {
+                        return delegate.reconcileRelease(attempt, line);
+                    }
+                }).checkout;
+        var initiated = checkout.initiate(scope, UUID.randomUUID(), 1);
+        var quote = checkout.inspect(scope, initiated.id());
+        var uncertain = checkout.acknowledge(scope, quote.id(), quote.revision(), quote.quote());
+        assertThat(uncertain.status()).isEqualTo(ControlledCheckout.Status.RESERVING);
+        assertThat(checkout.initiate(scope, initiated.initiation(), 1)).isEqualTo(initiated);
+        assertThatThrownBy(() -> checkout.acknowledge(scope, quote.id(), quote.revision(), quote.quote()))
+                .isInstanceOf(ControlledCheckout.Conflict.class);
+        assertThat(jdbc.sql("SELECT revision FROM checkout.attempt WHERE checkout_id = :id")
+                .param("id", quote.id()).query(Long.class).single()).isEqualTo(uncertain.revision());
+        assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(16);
+        var ready = checkout.inspect(scope, quote.id());
+        assertThat(ready.status()).isEqualTo(ControlledCheckout.Status.READY);
+        assertThat(checkout.initiate(scope, initiated.initiation(), 1)).isEqualTo(initiated);
+        var withdrawal = command(product);
+        authority.grant(withdrawal, Action.WITHDRAW, acceptance.operation());
+        assertThat(operations.withdraw(withdrawal, acceptance.operation())).isEqualTo(Mutation.COMMITTED);
+        commercial.locationAdmitted.set(false);
+        try {
+            var recovering = checkout.inspect(scope, quote.id());
+            assertThat(recovering.status()).isEqualTo(ControlledCheckout.Status.RECOVERY_REQUIRED);
+            assertThat(checkout.initiate(scope, initiated.initiation(), 1)).isEqualTo(initiated);
+            assertThatThrownBy(() -> checkout.initiate(scope, UUID.randomUUID(), 1))
+                    .isInstanceOf(ControlledCheckout.Conflict.class);
+            var rebuilt = new CheckoutFixture(jdbc, transactionManager, json, catalogue, commercial).checkout;
+            var terminal = rebuilt.inspect(scope, quote.id());
+            assertThat(terminal.status()).isEqualTo(ControlledCheckout.Status.INVALIDATED);
+            assertThat(terminal.reason()).isEqualTo(ControlledCheckout.Reason.PRODUCT_INELIGIBLE);
+            assertThat(rebuilt.initiate(scope, initiated.initiation(), 1)).isEqualTo(initiated);
+            assertThat(terminal.lines().getFirst().reserveOperation()).isEqualTo(uncertain.lines().getFirst().reserveOperation());
+            assertThat(terminal.lines().getFirst().releaseOperation()).isEqualTo(uncertain.lines().getFirst().releaseOperation());
+        } finally {
+            commercial.locationAdmitted.set(true);
+        }
+        assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(20);
+        assertThat(jdbc.sql("SELECT count(*) FROM inventory.reservation_operation WHERE variant_reference = :variant")
+                .param("variant", variant.value()).query(Long.class).single()).isEqualTo(2);
+    }
+
+    @Test
+    void checkoutBlocksReplacementUntilUncertainLaterAllocationIsReconciledAndCompensated() throws Exception {
+        var product = fixture("controlled-z-checkout-later-uncertainty", false, true);
+        publish(product);
+        var variants = product.variants().stream().map(ProductVariant::id)
+                .sorted(java.util.Comparator.comparing(ProductVariantId::value)).toList();
+        var earlier = commercial.stock(product.id(), variants.getFirst());
+        var later = commercial.stock(product.id(), variants.getLast());
+        var owner = new Owner(UUID.randomUUID());
+        var cart = controlledCart(jdbc, transactionManager, catalogue);
+        var stored = cart.provision(owner);
+        for (int index = 0; index < variants.size(); index++) {
+            var variant = variants.get(index);
+            commercial.price(product.id(), variant, BasePriceAuthorizationPort.Action.INITIALIZE, null, "125.50");
+            assertThat(cart.mutate(owner, cartIntent(index, ControlledCart.Action.ADD,
+                    new ControlledCart.Subject(product.id().value(), variant.value()), 4))).isEqualTo(Outcome.COMMITTED);
+        }
+        var scope = new ControlledCheckout.Context(owner.id(), stored.cartId());
+        var checkout = new CheckoutFixture(jdbc, transactionManager, json, catalogue, commercial, delegate ->
+                new ControlledCheckout.Inventory() {
+                    boolean awaitingEvidence;
+                    @Override public ControlledCheckout.Hold reserve(ControlledCheckout.Attempt attempt, ControlledCheckout.Line line) {
+                        var result = delegate.reserve(attempt, line);
+                        assertThat(result.state()).isEqualTo(ControlledCheckout.HoldState.COMMITTED);
+                        if (!line.item().variant().equals(variants.getLast().value())) return result;
+                        awaitingEvidence = true;
+                        return new ControlledCheckout.Hold(ControlledCheckout.HoldState.UNKNOWN, null);
+                    }
+                    @Override public ControlledCheckout.Hold reconcileReserve(ControlledCheckout.Attempt attempt, ControlledCheckout.Line line) {
+                        if (awaitingEvidence && line.item().variant().equals(variants.getLast().value())) {
+                            return new ControlledCheckout.Hold(ControlledCheckout.HoldState.UNKNOWN, null);
+                        }
+                        return delegate.reconcileReserve(attempt, line);
+                    }
+                    @Override public ControlledCheckout.Hold observe(ControlledCheckout.Attempt attempt, ControlledCheckout.Line line) {
+                        return delegate.observe(attempt, line);
+                    }
+                    @Override public ControlledCheckout.Hold release(ControlledCheckout.Attempt attempt, ControlledCheckout.Line line) {
+                        return delegate.release(attempt, line);
+                    }
+                    @Override public ControlledCheckout.Hold reconcileRelease(ControlledCheckout.Attempt attempt, ControlledCheckout.Line line) {
+                        return delegate.reconcileRelease(attempt, line);
+                    }
+                }).checkout;
+        var initiated = checkout.initiate(scope, UUID.randomUUID(), 2);
+        var quote = checkout.inspect(scope, initiated.id());
+        var pending = checkout.acknowledge(scope, quote.id(), quote.revision(), quote.quote());
+        assertThat(pending.status()).isEqualTo(ControlledCheckout.Status.RESERVING);
+        assertThat(pending.lines()).extracting(ControlledCheckout.Line::stage)
+                .containsExactly(ControlledCheckout.Stage.HELD, ControlledCheckout.Stage.PLANNED);
+        assertThat(commercial.inventory.available(earlier).quantity()).isEqualTo(16);
+        assertThat(commercial.inventory.available(later).quantity()).isEqualTo(16);
+
+        assertThat(cart.mutate(owner, cartIntent(2, ControlledCart.Action.REPLACE,
+                new ControlledCart.Subject(product.id().value(), variants.getFirst().value()), 3)))
+                .isEqualTo(Outcome.COMMITTED);
+        var recovering = checkout.inspect(scope, pending.id());
+        assertThat(recovering.status()).isEqualTo(ControlledCheckout.Status.RECOVERY_REQUIRED);
+        assertThat(recovering.lines()).extracting(ControlledCheckout.Line::stage)
+                .containsExactly(ControlledCheckout.Stage.CLEARED, ControlledCheckout.Stage.PLANNED);
+        assertThat(commercial.inventory.available(earlier).quantity()).isEqualTo(20);
+        assertThat(commercial.inventory.available(later).quantity()).isEqualTo(16);
+        assertThatThrownBy(() -> checkout.initiate(scope, UUID.randomUUID(), 3))
+                .isInstanceOf(ControlledCheckout.Conflict.class);
+
+        var rebuilt = new CheckoutFixture(jdbc, transactionManager, json, catalogue, commercial).checkout;
+        var closed = rebuilt.inspect(scope, pending.id());
+        assertThat(closed.status()).isEqualTo(ControlledCheckout.Status.INVALIDATED);
+        assertThat(closed.reason()).isEqualTo(ControlledCheckout.Reason.CART_CHANGED);
+        assertThat(closed.lines()).extracting(ControlledCheckout.Line::stage)
+                .containsExactly(ControlledCheckout.Stage.CLEARED, ControlledCheckout.Stage.CLEARED);
+        for (var line : pending.lines()) {
+            assertThat(jdbc.sql("SELECT operation_id FROM inventory.reservation_operation WHERE reservation_id = :id")
+                    .param("id", line.reservation()).query(UUID.class).list())
+                    .containsExactlyInAnyOrder(line.reserveOperation(), line.releaseOperation());
+        }
+        assertThat(commercial.inventory.available(earlier).quantity()).isEqualTo(20);
+        assertThat(commercial.inventory.available(later).quantity()).isEqualTo(20);
+        assertThat(rebuilt.initiate(scope, UUID.randomUUID(), 3).id()).isNotEqualTo(closed.id());
+    }
+
+    @Test
+    void checkoutRecoveryRejectsSubstitutionsAndMissingAuthorityAndSerializesExactRelease() throws Exception {
+        var product = fixture("controlled-z-checkout-recovery-binding");
+        publish(product);
+        var variant = product.variants().getFirst().id();
+        var resource = commercial.stock(product.id(), variant);
+        commercial.price(product.id(), variant, BasePriceAuthorizationPort.Action.INITIALIZE, null, "90");
+        var owner = new Owner(UUID.randomUUID());
+        var cart = controlledCart(jdbc, transactionManager, catalogue);
+        var stored = cart.provision(owner);
+        var subject = new ControlledCart.Subject(product.id().value(), variant.value());
+        assertThat(cart.mutate(owner, cartIntent(0, ControlledCart.Action.ADD, subject, 2))).isEqualTo(Outcome.COMMITTED);
+        var scope = new ControlledCheckout.Context(owner.id(), stored.cartId());
+        var checkout = new CheckoutFixture(jdbc, transactionManager, json, catalogue, commercial).checkout;
+        var initiated = checkout.initiate(scope, UUID.randomUUID(), 1);
+        var quote = checkout.inspect(scope, initiated.id());
+        var ready = checkout.acknowledge(scope, quote.id(), quote.revision(), quote.quote());
+        var line = ready.lines().getFirst();
+        var binding = new Binding(line.reserveOperation(), line.reservation(), subject.productId(),
+                subject.variantId(), CommercialFixture.LOCATION, ready.id() + ":" + line.id(), 2, "checkout-reserve");
+        var tx = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        var store = new PostgresReservationPersistenceAdapter(jdbc);
+        var recovery = new RecoverStockReservation(request -> new ReservationRecoveryAuthority.Grant(
+                request, owner.id(), Currentness.CURRENT, "test-assignment", "test-assurance", "test-decision",
+                ApprovalRequirement.NOT_REQUIRED, null), store, bootstrapClock(commercial.time), tx);
+        var denied = new RecoverStockReservation(request -> null, store, bootstrapClock(commercial.time), tx);
+        var wrong = UUID.randomUUID();
+        var substitutions = List.of(
+                new Binding(binding.creationOperation(), binding.reservation(), binding.productId(), binding.variantId(),
+                        binding.location(), wrong + ":" + line.id(), 2, binding.creationCorrelation()),
+                new Binding(binding.creationOperation(), wrong, binding.productId(), binding.variantId(),
+                        binding.location(), binding.checkoutLine(), 2, binding.creationCorrelation()),
+                new Binding(wrong, binding.reservation(), binding.productId(), binding.variantId(),
+                        binding.location(), binding.checkoutLine(), 2, binding.creationCorrelation()),
+                new Binding(binding.creationOperation(), binding.reservation(), "different-product", binding.variantId(),
+                        binding.location(), binding.checkoutLine(), 2, binding.creationCorrelation()),
+                new Binding(binding.creationOperation(), binding.reservation(), binding.productId(), "different-variant",
+                        binding.location(), binding.checkoutLine(), 2, binding.creationCorrelation()),
+                new Binding(binding.creationOperation(), binding.reservation(), binding.productId(), binding.variantId(),
+                        binding.location(), binding.checkoutLine(), 3, binding.creationCorrelation()),
+                new Binding(binding.creationOperation(), binding.reservation(), binding.productId(), binding.variantId(),
+                        "different-location", binding.checkoutLine(), 2, binding.creationCorrelation()),
+                new Binding(UUID.randomUUID(), UUID.randomUUID(), binding.productId(), binding.variantId(),
+                        binding.location(), binding.checkoutLine(), 2, binding.creationCorrelation()));
+        for (var substitute : substitutions) {
+            var expected = substitute == substitutions.getLast() ? ControlledReservationRecovery.State.ABSENT
+                    : ControlledReservationRecovery.State.CONFLICT;
+            for (var action : List.of(ControlledReservationRecovery.Action.OBSERVE,
+                    ControlledReservationRecovery.Action.RECONCILE_RESERVE, ControlledReservationRecovery.Action.RELEASE)) {
+                boolean releasing = action == ControlledReservationRecovery.Action.RELEASE;
+                assertThat(recovery.execute(new Request(action, substitute,
+                        releasing ? line.releaseOperation() : null, releasing ? "checkout-release" : null)).state())
+                        .isEqualTo(expected);
+            }
+        }
+        var release = new Request(ControlledReservationRecovery.Action.RELEASE, binding,
+                line.releaseOperation(), "checkout-release");
+        var observe = new Request(ControlledReservationRecovery.Action.OBSERVE, binding, null, null);
+        assertThat(denied.execute(observe).state()).isEqualTo(ControlledReservationRecovery.State.DENIED);
+        assertThat(denied.execute(release).state()).isEqualTo(ControlledReservationRecovery.State.DENIED);
+        assertThat(recovery.execute(observe).state()).isEqualTo(ControlledReservationRecovery.State.ACTIVE);
+        assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(18);
+
+        var start = new CountDownLatch(1);
+        try (var callers = Executors.newFixedThreadPool(2)) {
+            var first = callers.submit(() -> { await(start); return recovery.execute(release); });
+            var second = callers.submit(() -> { await(start); return recovery.execute(release); });
+            start.countDown();
+            assertThat(first.get(10, TimeUnit.SECONDS).state()).isEqualTo(ControlledReservationRecovery.State.COMMITTED);
+            assertThat(second.get(10, TimeUnit.SECONDS).state()).isEqualTo(ControlledReservationRecovery.State.COMMITTED);
+        }
+        assertThat(recovery.execute(observe).state()).isEqualTo(ControlledReservationRecovery.State.RELEASED);
+        var invalidated = checkout.inspect(scope, ready.id());
+        assertThat(invalidated.reason()).isEqualTo(ControlledCheckout.Reason.RESERVATION_ENDED);
+        var fresh = checkout.initiate(scope, UUID.randomUUID(), 1);
+        var cancelled = checkout.cancel(scope, fresh.id(), fresh.revision());
+        assertThat(cancelled.status()).isEqualTo(ControlledCheckout.Status.CANCELLED);
+        assertThat(cancelled.reason()).isEqualTo(ControlledCheckout.Reason.CUSTOMER_CANCELLED);
+        assertThat(checkout.initiate(scope, fresh.initiation(), 1)).isEqualTo(fresh);
+        assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(20);
+        assertThat(jdbc.sql("SELECT action FROM inventory.reservation_operation WHERE variant_reference = :variant")
+                .param("variant", variant.value()).query(String.class).list()).containsExactlyInAnyOrder("RESERVE", "RELEASE");
+    }
+
+    @Test
+    void checkoutWithholdsReadinessAtExactInventoryExpiry() throws Exception {
+        var product = fixture("controlled-z-checkout-expiry");
+        publish(product);
+        var variant = product.variants().getFirst().id();
+        var resource = commercial.stock(product.id(), variant);
+        commercial.price(product.id(), variant, BasePriceAuthorizationPort.Action.INITIALIZE, null, "90");
+        var owner = new Owner(UUID.randomUUID());
+        var cart = controlledCart(jdbc, transactionManager, catalogue);
+        var stored = cart.provision(owner);
+        assertThat(cart.mutate(owner, cartIntent(0, ControlledCart.Action.ADD,
+                new ControlledCart.Subject(product.id().value(), variant.value()), 2))).isEqualTo(Outcome.COMMITTED);
+        var scope = new ControlledCheckout.Context(owner.id(), stored.cartId());
+        var checkout = new CheckoutFixture(jdbc, transactionManager, json, catalogue, commercial).checkout;
+        var initiated = checkout.initiate(scope, UUID.randomUUID(), 1);
+        var quote = checkout.inspect(scope, initiated.id());
+        var ready = checkout.acknowledge(scope, quote.id(), quote.revision(), quote.quote());
+        assertThat(ready.status()).isEqualTo(ControlledCheckout.Status.READY);
+        assertThat(checkout.initiate(scope, initiated.initiation(), 1)).isEqualTo(initiated);
+        try {
+            commercial.time.set(CommercialFixture.START.plus(CommercialFixture.HOLD));
+            assertThat(checkout.inspect(scope, quote.id()).status()).isEqualTo(ControlledCheckout.Status.INVALIDATED);
+            assertThat(checkout.initiate(scope, initiated.initiation(), 1)).isEqualTo(initiated);
+            assertThat(commercial.inventory.available(resource).quantity()).isEqualTo(20);
+        } finally {
+            commercial.time.set(CommercialFixture.START);
+        }
+        assertThat(jdbc.sql("SELECT count(*) FROM inventory.reservation_operation WHERE variant_reference = :variant")
+                .param("variant", variant.value()).query(Long.class).single()).isEqualTo(1);
     }
 
     @Test
@@ -470,7 +851,7 @@ class ControlledProductPublicationIntegrationTest {
         assertThat(handler.bootstrap(cartBootstrapRequest(origin, code)).getStatusCode().value()).isEqualTo(404);
     }
 
-    private static Clock bootstrapClock(java.util.concurrent.atomic.AtomicReference<Instant> time) {
+    static Clock bootstrapClock(java.util.concurrent.atomic.AtomicReference<Instant> time) {
         return new Clock() {
             @Override public ZoneId getZone() { return ZoneOffset.UTC; }
             @Override public Clock withZone(ZoneId zone) { return this; }
@@ -488,6 +869,8 @@ class ControlledProductPublicationIntegrationTest {
 
     @Test
     void unownedCartTransportConcealsReadsAndRejectsMissingCsrf() {
+        assertThat(http.postForEntity("/api/v1/checkout", Map.of("action", "OBSERVE"), JsonNode.class)
+                .getStatusCode().value()).isEqualTo(403);
         assertThat(http.postForEntity("/api/v1/cart/bootstrap", Map.of("secret", "a".repeat(64)), JsonNode.class)
                 .getStatusCode().value()).isEqualTo(403);
         assertThat(http.getForEntity("/api/v1/cart", JsonNode.class).getStatusCode().value()).isEqualTo(404);
@@ -1759,6 +2142,7 @@ class ControlledProductPublicationIntegrationTest {
         static final String LOCATION = "commercial-test-location";
 
         final AtomicReference<Instant> time = new AtomicReference<>(START);
+        final java.util.concurrent.atomic.AtomicBoolean locationAdmitted = new java.util.concurrent.atomic.AtomicBoolean(true);
         final java.util.concurrent.atomic.AtomicBoolean priceUnavailable = new java.util.concurrent.atomic.AtomicBoolean();
         final AtomicReference<ReservationPolicyPort.Scope> scope =
                 new AtomicReference<>(ReservationPolicyPort.Scope.FIXED_STOCK_RESERVATIONS_ONLY);
@@ -1788,7 +2172,8 @@ class ControlledProductPublicationIntegrationTest {
                             BasePriceAuthorizationPort.ApprovalRequirement.NOT_REQUIRED, null),
                     prices, audit, writes, reads);
             StockInitializationAuthority.Locations locations = reference -> new StockInitializationAuthority.LocationEvidence(
-                    reference, StockInitializationAuthority.LocationStatus.ELIGIBLE, "location");
+                    reference, locationAdmitted.get() ? StockInitializationAuthority.LocationStatus.ELIGIBLE
+                            : StockInitializationAuthority.LocationStatus.UNKNOWN, "location");
             initializer = new InitializeStock(association, locations,
                     context -> new StockInitializationAuthority.Authorized(context, actor,
                             StockInitializationAuthority.Currentness.CURRENT, "assignment", "assurance", "decision",
@@ -1852,6 +2237,12 @@ class ControlledProductPublicationIntegrationTest {
 
     @TestConfiguration(proxyBeanMethods = false)
     static class ControlledComposition {
+        @Bean ControlledCheckoutHttp controlledCheckoutHttp(JdbcClient jdbc, PlatformTransactionManager manager,
+                ObjectMapper json, ProductCatalogueQueryService catalogue, CommercialFixture fixture,
+                ControlledCartHttp access) {
+            return new ControlledCheckoutHttp(access, new CheckoutFixture(jdbc, manager, json, catalogue, fixture).checkout);
+        }
+
         @Bean ControlledCartHttp controlledCartHttp(JdbcClient jdbc, PlatformTransactionManager manager,
                 ObjectMapper json, ProductCatalogueQueryService catalogue) {
             String port = System.getenv("COMMERCIAL_DEMO_PORT");
@@ -1866,7 +2257,7 @@ class ControlledProductPublicationIntegrationTest {
                 org.springframework.security.config.annotation.web.builders.HttpSecurity http, ObjectMapper json) throws Exception {
             var tokens = org.springframework.security.web.csrf.CookieCsrfTokenRepository.withHttpOnlyFalse();
             tokens.setCookieCustomizer(cookie -> cookie.secure(true).sameSite("Strict").path("/"));
-            return http.securityMatcher("/api/v1/cart", "/api/v1/cart/**")
+            return http.securityMatcher("/api/v1/cart", "/api/v1/cart/**", "/api/v1/checkout")
                     .securityContext(context -> context.securityContextRepository(
                             new org.springframework.security.web.context.RequestAttributeSecurityContextRepository()))
                     .sessionManagement(session -> session.sessionCreationPolicy(

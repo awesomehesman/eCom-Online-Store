@@ -87,6 +87,20 @@ public final class ProductCatalogueQueryService {
         }
     }
 
+    /** Exact ordered Product evidence for an isolated Checkout line. */
+    public java.util.Optional<String> checkoutEligibility(ProductId id, ProductVariantId variant) {
+        if (finalAuthorization == null) return java.util.Optional.empty();
+        Product product = products.load(id).orElse(null);
+        if (product == null) return java.util.Optional.empty();
+        Visibility current = finalAuthorization.apply(List.of(product)).getFirst();
+        if (current.epoch() == null || !(authorizedDetail(product, current) instanceof Found found)
+                || found.product().variants().stream().noneMatch(candidate -> candidate.variantId().equals(variant.value()))) {
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.of(product.revision().value() + ":" + current.epoch().generation()
+                + ":" + current.epoch().acceptanceEpoch());
+    }
+
     CommercialProductDetail.Result commercialDetail(ProductId id, ProductVariantId variant,
             Supplier<CommercialProductDetail.Representation> compose) {
         if (finalAuthorization == null) return new CommercialProductDetail.Result(new NotVisible(), null);

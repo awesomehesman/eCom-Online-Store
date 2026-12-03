@@ -94,6 +94,19 @@ class ModuleArchitectureTest {
     }
 
     @Test
+    void controlledCheckoutHasNoOwnerInternalsOrProductionComposition() {
+        String checkout = ROOT_PACKAGE + ".checkout..";
+        noClasses().that().resideInAPackage(checkout)
+                .should().dependOnClassesThat().resideInAnyPackage(ROOT_PACKAGE + ".cart..",
+                        ROOT_PACKAGE + ".product..", ROOT_PACKAGE + ".pricing..", ROOT_PACKAGE + ".inventory..",
+                        ROOT_PACKAGE + ".identity..", ROOT_PACKAGE + ".customer..")
+                .check(PRODUCTION_CLASSES);
+        noClasses().that().resideOutsideOfPackage(checkout)
+                .should().dependOnClassesThat().resideInAPackage(checkout)
+                .check(PRODUCTION_CLASSES);
+    }
+
+    @Test
     void cartIntentHasNoCrossOwnerDependencyOrProductionComposition() {
         noClasses().that().resideInAPackage(ROOT_PACKAGE + ".cart..")
                 .should().dependOnClassesThat().resideInAnyPackage(ROOT_PACKAGE + ".product..",
