@@ -99,6 +99,31 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import com.enterprise.fashion.ecommerce.product.adapter.out.persistence.PostgresSearchableProductRead;
+import com.enterprise.fashion.ecommerce.search.adapter.in.web.StorefrontSearchController;
+import com.enterprise.fashion.ecommerce.search.adapter.out.product.ProductSearchSourceAdapter;
+import com.enterprise.fashion.ecommerce.search.application.SearchStorefrontProducts;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.web.servlet.function.RouterFunction;
+import org.springframework.web.servlet.function.RouterFunctions;
+import org.springframework.web.servlet.function.ServerResponse;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.junit.jupiter.api.extension.ExtendWith;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
+import org.springframework.context.ApplicationContext;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.servlet.function.support.RouterFunctionMapping;
+import org.springframework.web.util.ServletRequestPathUtils;
 import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -116,9 +141,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @Tag("integration")
 @Testcontainers
+@ExtendWith(OutputCaptureExtension.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"product.catalogue.cursor-secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-            "server.address=127.0.0.1"})
+            "server.address=127.0.0.1", "server.tomcat.accesslog.enabled=false",
+            "spring.mvc.log-request-details=false", "logging.level.org.springframework.web=WARN"})
 class ControlledProductPublicationIntegrationTest {
     @Container
     @ServiceConnection
@@ -148,7 +175,335 @@ class ControlledProductPublicationIntegrationTest {
     @Autowired private CommercialFixture commercial;
     @Autowired private ProductCatalogueQueryService catalogue;
 
+    @Autowired private ApplicationContext context;
+    @Autowired private SearchCleanupFixture cleanupFixture;
+
     @LocalServerPort private int backendPort;
+
+    @Test
+    void keywordSearchUsesCurrentGovernedPublicationAndDistinguishesInvalidAndEmpty(CapturedOutput output) throws Exception {
+        Product product = fixture("search-http", false, false,
+                new ProductContent("Synthetic search beacon", "A winter coat"));
+        publish(product);
+        String path = StorefrontSearchController.PATH;
+        var found = http.getForEntity(path + "?q=synthetic+search+beacon", JsonNode.class);
+        assertThat(found.getStatusCode().value()).isEqualTo(200);
+        assertThat(found.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(found.getHeaders().getFirst("Set-Cookie")).isNull();
+        assertThat(found.getBody().path("items").findValuesAsText("productId")).contains(product.id().value());
+
+        withdrawSupportingBinding(product, product.media().getFirst());
+        var withdrawn = http.getForEntity(path + "?q=synthetic+search+beacon", JsonNode.class);
+        assertThat(withdrawn.getStatusCode().value()).isEqualTo(200);
+        assertThat(withdrawn.getBody().path("items").findValuesAsText("productId")).doesNotContain(product.id().value());
+
+        var empty = http.getForEntity(path + "?q=bedrock-synthetic-no-match", JsonNode.class);
+        assertThat(empty.getStatusCode().value()).isEqualTo(200);
+        assertThat(empty.getBody().path("items").isEmpty()).isTrue();
+        var invalid = http.getForEntity(path + "?q=coat&q=privacy-search-marker", JsonNode.class);
+        assertThat(invalid.getStatusCode().value()).isEqualTo(400);
+        assertThat(invalid.getBody().path("code").asText()).isEqualTo("INVALID_SEARCH_REQUEST");
+        assertThat(invalid.getBody().toString()).doesNotContain("privacy-search-marker");
+        String cursorMarker = "privacy-cursor-marker";
+        var badCursor = http.getForEntity(path + "?q=coat&cursor=" + cursorMarker, JsonNode.class);
+        assertThat(badCursor.getStatusCode().value()).isEqualTo(400);
+        assertThat(output.getAll()).doesNotContain("privacy-search-marker", cursorMarker);
+    }
+
+    @Test
+    void keywordSearchHttpRestartsContinuationAfterConfirmedWithdrawal() throws Exception {
+        var first = fixture("search-page-a", false);
+        var second = fixture("search-page-b", false);
+        publish(first);
+        publish(second);
+        String path = StorefrontSearchController.PATH;
+        var page = http.getForEntity(path + "?q=coat&pageSize=1", JsonNode.class);
+        assertThat(page.getStatusCode().value()).isEqualTo(200);
+        assertThat(page.getBody().path("items").size()).isEqualTo(1);
+        String cursor = page.getBody().path("nextCursor").asText();
+        assertThat(cursor).matches("[A-Za-z0-9_-]+");
+        var next = http.getForEntity(path + "?q=coat&pageSize=1&cursor=" + cursor, JsonNode.class);
+        assertThat(next.getStatusCode().value()).isEqualTo(200);
+        assertThat(next.getBody().path("items").get(0).path("productId"))
+                .isNotEqualTo(page.getBody().path("items").get(0).path("productId"));
+        withdrawSupportingBinding(first, first.media().getFirst());
+        var restart = http.getForEntity(path + "?q=coat&pageSize=1&cursor=" + cursor, JsonNode.class);
+        assertThat(restart.getStatusCode().value()).isEqualTo(409);
+        assertThat(restart.getBody().path("code").asText()).isEqualTo("SEARCH_RESTART_REQUIRED");
+        assertThat(restart.getBody().toString()).doesNotContain(cursor);
+
+        var malformed = java.net.URI.create("http://127.0.0.1:" + backendPort + path + "?q=%C0%AF");
+        var invalid = http.getForEntity(malformed, JsonNode.class);
+        assertThat(invalid.getStatusCode().value()).isEqualTo(400);
+        assertThat(invalid.getBody().path("code").asText()).isEqualTo("INVALID_SEARCH_REQUEST");
+    }
+
+    @Test
+    void keywordSearchOwnsCorrelationAndRegistersOnlyInTheIsolatedComposition(CapturedOutput output) throws Exception {
+        String path = StorefrontSearchController.PATH;
+        var request = new MockHttpServletRequest("GET", path);
+        ServletRequestPathUtils.parseAndCache(request);
+        assertThat(context.getBean(RouterFunctionMapping.class).getHandler(request)).isNotNull();
+        assertThat(context.containsBean("searchRoutes")).isTrue();
+        assertThat(context.getBeansOfType(Authority.class)).containsValue(authority);
+
+        String queryMarker = "synthetic-private-query-correlation";
+        String cursorMarker = "synthetic-private-cursor-correlation";
+        String previous = null;
+        for (String marker : List.of(queryMarker, cursorMarker)) {
+            var headers = new HttpHeaders();
+            headers.set("X-Correlation-ID", marker);
+            String query = marker.equals(queryMarker) ? "?q=" + marker + "&q=duplicate" : "?q=coat&cursor=" + marker;
+            var response = http.exchange(path + query, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class);
+            assertThat(response.getStatusCode().value()).isEqualTo(400);
+            String correlation = response.getHeaders().getFirst("X-Correlation-ID");
+            assertThat(correlation).isNotNull().isNotEqualTo(previous);
+            assertThat(UUID.fromString(correlation).toString()).isEqualTo(correlation);
+            assertThat(response.getBody().path("correlationId").asText()).isEqualTo(correlation);
+            assertThat(response.getHeaders().toString()).doesNotContain(queryMarker, cursorMarker);
+            assertThat(response.getBody().toString()).doesNotContain(queryMarker, cursorMarker);
+            previous = correlation;
+        }
+        assertThat(output.getAll()).doesNotContain(queryMarker, cursorMarker);
+    }
+
+    @Test
+    void keywordSearchRetainsHttpPermitsUntilPostgresTransactionAndConnectionCleanup() throws Exception {
+        var exercise = new SearchCleanupExercise();
+        String path = StorefrontSearchController.PATH + "?q=synthetic-no-match";
+        assertThat(http.getForEntity(path, JsonNode.class).getStatusCode().value()).isEqualTo(200);
+        cleanupFixture.install(exercise);
+        try (var callers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = callers.submit(() -> http.getForEntity(path, JsonNode.class));
+            var second = callers.submit(() -> http.getForEntity(path, JsonNode.class));
+            try {
+                await(exercise.cleanupEntered);
+                assertThat(exercise.backendPids).hasSize(2).doesNotHaveDuplicates();
+                assertThat(exercise.cancellationStates).containsExactlyInAnyOrder("57014", "57014");
+                assertThat(exercise.completions).containsExactlyInAnyOrder(
+                        TransactionSynchronization.STATUS_ROLLED_BACK, TransactionSynchronization.STATUS_ROLLED_BACK);
+                for (var result : List.of(first, second)) {
+                    var timeout = result.get(5, TimeUnit.SECONDS);
+                    assertThat(timeout.getStatusCode().value()).isEqualTo(503);
+                    assertThat(timeout.getBody().path("code").asText()).isEqualTo("SEARCH_UNAVAILABLE");
+                }
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    var throttled = http.getForEntity(path, JsonNode.class);
+                    assertThat(throttled.getStatusCode().value()).isEqualTo(429);
+                    assertThat(throttled.getBody().path("code").asText()).isEqualTo("SEARCH_THROTTLED");
+                }
+                assertThat(exercise.work.get()).isEqualTo(2);
+                assertThat(exercise.boundConnections.get()).isEqualTo(2);
+                assertThat(exercise.releasedConnections.get()).isZero();
+            } finally {
+                cleanupFixture.override.set(null);
+                exercise.releaseCleanup.complete(null);
+            }
+            await(exercise.cleaned);
+            assertThat(exercise.releasedConnections.get()).isEqualTo(2);
+            for (int pid : exercise.backendPids) {
+                assertThat(jdbc.sql("""
+                        SELECT count(*) FROM pg_stat_activity
+                        WHERE pid = :pid AND pid <> pg_backend_pid() AND xact_start IS NOT NULL
+                        """).param("pid", pid).query(Integer.class).single()).isZero();
+            }
+            var admitted = http.getForEntity(path, JsonNode.class);
+            assertThat(admitted.getStatusCode().value()).isEqualTo(200);
+            assertThat(admitted.getBody().path("items").isEmpty()).isTrue();
+            assertThat(exercise.work.get()).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void searchTraversalUsesExactPostgresCandidateWindowsAndDoesNotAuthorizeSentinel() throws Exception {
+        int existing = jdbc.sql("""
+                SELECT count(*) FROM product.product
+                WHERE lifecycle IS NULL OR lifecycle NOT IN ('DRAFT', 'ARCHIVED')
+                """).query(Integer.class).single();
+        assertThat(existing).isLessThan(99);
+        var scopes = new java.util.LinkedHashMap<Product, UUID>();
+        var observed = org.mockito.Mockito.mock(ProductPersistencePort.class,
+                org.mockito.AdditionalAnswers.delegatesTo(productStore));
+        var measured = composition(observed, jdbc, json, authority, transaction(transactionManager));
+        var limits = new java.util.ArrayList<Integer>();
+        var retrieved = new java.util.ArrayList<Integer>();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            ProductId after = invocation.getArgument(0);
+            int limit = invocation.getArgument(1);
+            var rows = productStore.findCatalogueCandidateIdsAfter(after, limit);
+            limits.add(limit);
+            retrieved.add(rows.size());
+            return rows;
+        }).when(observed).findCatalogueCandidateIdsAfter(org.mockito.ArgumentMatchers.nullable(ProductId.class),
+                org.mockito.ArgumentMatchers.anyInt());
+        try {
+            for (int total = existing + 1; total <= 101; total++) {
+                var product = fixture("search-cap", false);
+                var acceptance = accept(product);
+                var publication = command(product);
+                authority.grant(publication, Action.PUBLISH, acceptance.operation());
+                assertThat(operations.publish(publication, acceptance.operation())).isEqualTo(Mutation.COMMITTED);
+                scopes.put(product, acceptance.operation());
+                if (total < 99) continue;
+                limits.clear();
+                retrieved.clear();
+                org.mockito.Mockito.clearInvocations(observed);
+                var sources = measured.readSearchableProducts(() -> true, () -> true, ignored -> true);
+                assertThat(limits).containsExactly(25, 25, 25, 26);
+                assertThat(retrieved).containsExactly(25, 25, 25, total - 75);
+                if (total == 101) {
+                    assertThat(sources).isEmpty();
+                    org.mockito.Mockito.verify(observed, org.mockito.Mockito.never())
+                            .loadAll(org.mockito.ArgumentMatchers.anyList());
+                } else {
+                    assertThat(sources).isPresent();
+                    assertThat(sources.orElseThrow()).extracting(item -> item.productId())
+                            .contains(product.id().value());
+                }
+            }
+        } finally {
+            for (var scope : scopes.entrySet()) {
+                var unpublish = command(scope.getKey());
+                authority.grant(unpublish, Action.UNPUBLISH, scope.getValue());
+                assertThat(operations.unpublish(unpublish, scope.getValue())).isEqualTo(Mutation.COMMITTED);
+            }
+        }
+    }
+
+    @Test
+    void searchViewOrdersNewMembershipAfterItsSnapshotAndRejectsAChangedParentTuple() throws Exception {
+        var before = fixture("search-snapshot-before", false);
+        var after = fixture("search-snapshot-after", false);
+        publish(before);
+        var snapshot = new java.util.concurrent.CountDownLatch(1);
+        var change = new java.util.concurrent.CountDownLatch(1);
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var initial = executor.submit(() -> operations.readSearchableProducts(() -> {
+                jdbc.sql("SELECT count(*) FROM product.product").query(Integer.class).single();
+                snapshot.countDown();
+                awaitSearchLatch(change);
+                return true;
+            }, () -> true, ignored -> true));
+            try {
+                awaitSearchLatch(snapshot);
+                publish(after);
+            } finally {
+                change.countDown();
+            }
+            var items = initial.get(10, java.util.concurrent.TimeUnit.SECONDS).orElseThrow();
+            assertThat(items).extracting(item -> item.productId()).contains(before.id().value())
+                    .doesNotContain(after.id().value());
+
+            var secondSnapshot = new java.util.concurrent.CountDownLatch(1);
+            var withdrawal = new java.util.concurrent.CountDownLatch(1);
+            var changed = executor.submit(() -> operations.readSearchableProducts(() -> {
+                jdbc.sql("SELECT count(*) FROM product.product").query(Integer.class).single();
+                secondSnapshot.countDown();
+                awaitSearchLatch(withdrawal);
+                return true;
+            }, () -> true, ignored -> true));
+            try {
+                awaitSearchLatch(secondSnapshot);
+                withdrawSupportingBinding(before, before.media().getFirst());
+            } finally {
+                withdrawal.countDown();
+            }
+            assertThat(changed.get(10, java.util.concurrent.TimeUnit.SECONDS)).isEmpty();
+            assertThat(operations.readSearchableProducts(() -> true, () -> true, ignored -> true).orElseThrow())
+                    .extracting(item -> item.productId()).contains(after.id().value()).doesNotContain(before.id().value());
+        }
+    }
+
+    @Test
+    void searchWithholdsResultsWhenPostgresAuthorizationLockExceedsDeadline() throws Exception {
+        var product = fixture("0-search-lock-budget", false);
+        publish(product);
+        var locked = new java.util.concurrent.CountDownLatch(1);
+        var unlock = new java.util.concurrent.CountDownLatch(1);
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var lock = executor.submit(() -> transaction(transactionManager).executeWithoutResult(status -> {
+                jdbc.sql("SELECT product_id FROM product.product WHERE product_id = :id FOR UPDATE")
+                        .param("id", product.id().value()).query(String.class).single();
+                locked.countDown();
+                awaitSearchLatch(unlock);
+            }));
+            try {
+                awaitSearchLatch(locked);
+                var source = new PostgresSearchableProductRead(operations, jdbc);
+                var result = executor.submit(() -> source.read(System.nanoTime()
+                        + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(500)));
+                assertThat(result.get(5, java.util.concurrent.TimeUnit.SECONDS)).isEmpty();
+                assertThat(lock.isDone()).isFalse();
+            } finally {
+                unlock.countDown();
+            }
+            lock.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(new PostgresSearchableProductRead(operations, jdbc)
+                    .read(System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)).orElseThrow())
+                    .extracting(item -> item.productId()).contains(product.id().value());
+        }
+    }
+
+    @Test
+    void searchRejectsOversizedProductDescriptionBeforeAggregateLoading() throws Exception {
+        var product = fixture("search-descriptive-bound", false, false,
+                new ProductContent("Coat", "x".repeat(10_000)));
+        var acceptance = accept(product);
+        var publication = command(product);
+        authority.grant(publication, Action.PUBLISH, acceptance.operation());
+        assertThat(operations.publish(publication, acceptance.operation())).isEqualTo(Mutation.COMMITTED);
+        var observed = org.mockito.Mockito.mock(ProductPersistencePort.class,
+                org.mockito.AdditionalAnswers.delegatesTo(productStore));
+        var measured = composition(observed, jdbc, json, authority, transaction(transactionManager));
+        try {
+            assertThat(new PostgresSearchableProductRead(measured, jdbc)
+                    .read(System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5))).isEmpty();
+            org.mockito.Mockito.verify(observed, org.mockito.Mockito.never()).loadAll(org.mockito.ArgumentMatchers.anyList());
+        } finally {
+            var unpublish = command(product);
+            authority.grant(unpublish, Action.UNPUBLISH, acceptance.operation());
+            assertThat(operations.unpublish(unpublish, acceptance.operation())).isEqualTo(Mutation.COMMITTED);
+        }
+    }
+
+    @Test
+    void searchPostgresBudgetCancelsAnExecutingStatementAndClearsTheBoundary() {
+        var observed = org.mockito.Mockito.mock(ProductPersistencePort.class,
+                org.mockito.AdditionalAnswers.delegatesTo(productStore));
+        var sqlState = new AtomicReference<String>();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            assertThat(jdbc.sql("SHOW statement_timeout").query(String.class).single()).endsWith("ms");
+            assertThat(jdbc.sql("SHOW lock_timeout").query(String.class).single()).endsWith("ms");
+            try {
+                jdbc.sql("SELECT 1 FROM pg_sleep(2)").query(Integer.class).single();
+            } catch (org.springframework.dao.DataAccessException cancelled) {
+                if (cancelled.getMostSpecificCause() instanceof java.sql.SQLException failure) {
+                    sqlState.set(failure.getSQLState());
+                }
+                throw cancelled;
+            }
+            throw new AssertionError("Search statement escaped its PostgreSQL budget");
+        }).when(observed).findCatalogueCandidateIdsAfter(org.mockito.ArgumentMatchers.nullable(ProductId.class),
+                org.mockito.ArgumentMatchers.anyInt());
+        var measured = composition(observed, jdbc, json, authority, transaction(transactionManager));
+        assertThat(new PostgresSearchableProductRead(measured, jdbc)
+                .read(System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(500))).isEmpty();
+        assertThat(sqlState.get()).isIn("57014", "25P04");
+        assertThat(org.springframework.transaction.support.TransactionSynchronizationManager
+                .isActualTransactionActive()).isFalse();
+        assertThat(jdbc.sql("SELECT 1").query(Integer.class).single()).isEqualTo(1);
+    }
+
+    private static void awaitSearchLatch(java.util.concurrent.CountDownLatch latch) {
+        try {
+            if (!latch.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                throw new AssertionError("Timed out coordinating Search transaction");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted coordinating Search transaction", interrupted);
+        }
+    }
 
     @Test
     @Tag("commercial-demo")
@@ -2674,6 +3029,11 @@ class ControlledProductPublicationIntegrationTest {
     }
 
     private Product fixture(String prefix, boolean includeVariantImage, boolean multipleVariants) throws Exception {
+        return fixture(prefix, includeVariantImage, multipleVariants, new ProductContent("Coat", "A winter coat"));
+    }
+
+    private Product fixture(String prefix, boolean includeVariantImage, boolean multipleVariants,
+            ProductContent content) throws Exception {
         var id = new ProductId(prefix + "-" + UUID.randomUUID());
         var draft = new Product(id, ProductFamily.APPAREL, ProductAttributeStandard.INITIAL, multipleVariants, true);
         products.create(draft);
@@ -2696,7 +3056,7 @@ class ControlledProductPublicationIntegrationTest {
                             true, true, ProductSize.apparel("L"), new ProductColour("BLACK")), null, null));
         }
         updates.update(new UpdateDraftProduct.Command(id, draft.revision(),
-                new ProductContent("Coat", "A winter coat"), variants, images));
+                content, variants, images));
         Product product = products.load(id).orElseThrow();
         for (var image : images) {
             bindings.bind(new BindProductImageAssociation.Command(id, product.revision(), image.id(), product.revision(),
@@ -2871,6 +3231,88 @@ class ControlledProductPublicationIntegrationTest {
                 }, 99, 20);
     }
 
+    private static final class SearchCleanupExercise {
+        final AtomicInteger work = new AtomicInteger();
+        final AtomicInteger boundConnections = new AtomicInteger();
+        final AtomicInteger releasedConnections = new AtomicInteger();
+        final CountDownLatch cleanupEntered = new CountDownLatch(2);
+        final CountDownLatch cleaned = new CountDownLatch(2);
+        final CompletableFuture<Void> releaseCleanup = new CompletableFuture<>();
+        final java.util.Queue<String> cancellationStates = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        final java.util.Queue<Integer> completions = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        final java.util.Queue<Integer> backendPids = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    }
+
+    private static final class SearchCleanupFixture {
+        final AtomicReference<PostgresSearchableProductRead> override = new AtomicReference<>();
+        private final PostgresSearchableProductRead normal;
+        private final java.util.function.Function<SearchCleanupExercise, PostgresSearchableProductRead> instrument;
+
+        SearchCleanupFixture(ProductPersistencePort products, JdbcClient jdbc, ObjectMapper json,
+                SyntheticAuthority authority, PlatformTransactionManager manager, DataSource dataSource) {
+            normal = new PostgresSearchableProductRead(composition(products, jdbc, json, authority,
+                    transaction(manager)), jdbc);
+            instrument = active -> instrumented(products, jdbc, json, authority, manager, dataSource, active);
+        }
+
+        void install(SearchCleanupExercise exercise) {
+            assertThat(override.compareAndSet(null, instrument.apply(exercise))).isTrue();
+        }
+
+        RouterFunction<ServerResponse> routes(ObjectMapper json) {
+            var endpoint = new StorefrontSearchController(new SearchStorefrontProducts(deadline -> {
+                var read = override.get();
+                return new ProductSearchSourceAdapter(read == null ? normal : read).read(deadline);
+            }), json);
+            return RouterFunctions.route().GET(StorefrontSearchController.PATH, endpoint::get).build();
+        }
+
+        private PostgresSearchableProductRead instrumented(ProductPersistencePort products, JdbcClient jdbc,
+                ObjectMapper json, SyntheticAuthority authority, PlatformTransactionManager manager,
+                DataSource dataSource, SearchCleanupExercise active) {
+            var observed = org.mockito.Mockito.mock(ProductPersistencePort.class,
+                    org.mockito.AdditionalAnswers.delegatesTo(products));
+            org.mockito.Mockito.doAnswer(invocation -> {
+                active.work.incrementAndGet();
+                active.backendPids.add(jdbc.sql("SELECT pg_backend_pid()").query(Integer.class).single());
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override public void afterCompletion(int status) {
+                        active.completions.add(status);
+                        if (TransactionSynchronizationManager.hasResource(dataSource)) {
+                            active.boundConnections.incrementAndGet();
+                        }
+                        active.cleanupEntered.countDown();
+                        active.releaseCleanup.orTimeout(10, TimeUnit.SECONDS).join();
+                    }
+                });
+                try {
+                    jdbc.sql("SELECT 1 FROM pg_sleep(5)").query(Integer.class).single();
+                    throw new AssertionError("Search statement exceeded its PostgreSQL deadline");
+                } catch (DataAccessException cancelled) {
+                    if (cancelled.getMostSpecificCause() instanceof java.sql.SQLException error) {
+                        active.cancellationStates.add(error.getSQLState());
+                    }
+                    throw cancelled;
+                }
+            }).when(observed).findCatalogueCandidateIdsAfter(org.mockito.ArgumentMatchers.nullable(ProductId.class),
+                    org.mockito.ArgumentMatchers.anyInt());
+            var observedTransaction = new TransactionOperations() {
+                @Override public <T> T execute(TransactionCallback<T> callback) {
+                    try {
+                        return transaction(manager).execute(callback);
+                    } finally {
+                        if (!TransactionSynchronizationManager.isActualTransactionActive()
+                                && !TransactionSynchronizationManager.hasResource(dataSource)) {
+                            active.releasedConnections.incrementAndGet();
+                        }
+                        active.cleaned.countDown();
+                    }
+                }
+            };
+            return new PostgresSearchableProductRead(composition(observed, jdbc, json, authority, observedTransaction), jdbc);
+        }
+    }
+
     @TestConfiguration(proxyBeanMethods = false)
     static class ControlledComposition {
         @Bean CheckoutFixture checkoutFixture(JdbcClient jdbc, PlatformTransactionManager manager,
@@ -2957,6 +3399,29 @@ class ControlledProductPublicationIntegrationTest {
         @Bean ProductPublicationOperations operations(ProductPersistencePort products, JdbcClient jdbc,
                 ObjectMapper json, SyntheticAuthority authority, PlatformTransactionManager transactions) {
             return composition(products, jdbc, json, authority, transaction(transactions));
+        }
+
+        @Bean
+        SearchCleanupFixture searchCleanupFixture(ProductPersistencePort products, JdbcClient jdbc,
+                ObjectMapper json, SyntheticAuthority authority, PlatformTransactionManager manager,
+                DataSource dataSource) {
+            return new SearchCleanupFixture(products, jdbc, json, authority, manager, dataSource);
+        }
+
+        @Bean
+        RouterFunction<ServerResponse> searchRoutes(SearchCleanupFixture fixture, ObjectMapper json) {
+            return fixture.routes(json);
+        }
+
+        @Bean
+        @org.springframework.core.annotation.Order(1)
+        SecurityFilterChain searchSecurity(HttpSecurity http) throws Exception {
+            return http.securityMatcher(StorefrontSearchController.PATH)
+                    .securityContext(AbstractHttpConfigurer::disable)
+                    .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                    .requestCache(AbstractHttpConfigurer::disable)
+                    .authorizeHttpRequests(authorize -> authorize.anyRequest().permitAll())
+                    .logout(AbstractHttpConfigurer::disable).build();
         }
 
         @Bean @Primary ProductCatalogueQueryService controlledCatalogue(ProductPersistenceService products,

@@ -1,10 +1,14 @@
 package com.enterprise.fashion.ecommerce.product.application.usecase;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import com.enterprise.fashion.ecommerce.product.application.evidence.ProductPublicationEvidence.Availability;
@@ -20,8 +24,11 @@ import com.enterprise.fashion.ecommerce.product.application.visibility.ProductPu
 import com.enterprise.fashion.ecommerce.product.application.visibility.ProductVisibilityReadiness;
 import com.enterprise.fashion.ecommerce.product.domain.model.Product;
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductLifecycle;
+import com.enterprise.fashion.ecommerce.product.domain.model.ProductId;
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductMedia;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -224,6 +231,64 @@ public final class ProductPublicationOperations {
             return Objects.requireNonNull(transactions.execute(status -> requested.stream().map(this::visibility).toList()));
         } catch (RuntimeException unavailable) {
             return requested.stream().map(ignored -> new Visibility(ProductVisibilityReadiness.AUTHORITY_UNAVAILABLE)).toList();
+        }
+    }
+
+    /**
+     * Traverse and authorize in one Product transaction. Publication and supporting
+     * withdrawal update the parent tuple (V20). A newer tuple conflicts with locking it
+     * from this repeatable-read snapshot. Membership, including newly published Products,
+     * is evaluated as of the same snapshot, rather than refreshed independently.
+     */
+    public Optional<List<ReadSearchableProducts.ProductDescription>> readSearchableProducts(
+            BooleanSupplier configureBudget, BooleanSupplier withinBudget, Predicate<List<ProductId>> descriptionsFit) {
+        requireOwnTransaction();
+        try {
+            return Objects.requireNonNull(transactions.execute(status -> {
+                if (TransactionSynchronizationManager.getCurrentTransactionIsolationLevel() == null
+                        || TransactionSynchronizationManager.getCurrentTransactionIsolationLevel()
+                            != TransactionDefinition.ISOLATION_REPEATABLE_READ) {
+                    throw new IllegalStateException("Search requires the Product repeatable-read boundary");
+                }
+                if (!configureBudget.getAsBoolean()) return Optional.empty();
+                var candidates = new ArrayList<ProductId>(100);
+                for (int limit : new int[] {25, 25, 25, 26}) {
+                    if (!withinBudget.getAsBoolean()) return Optional.empty();
+                    var after = candidates.isEmpty() ? null : candidates.getLast();
+                    var window = products.findCatalogueCandidateIdsAfter(after, limit);
+                    if (candidates.size() + window.size() > 100) return Optional.empty();
+                    candidates.addAll(window);
+                    if (window.size() < limit) break;
+                }
+                if (!withinBudget.getAsBoolean() || !descriptionsFit.test(List.copyOf(candidates))) {
+                    return Optional.empty();
+                }
+                var aggregates = products.loadAll(candidates);
+                if (!aggregates.stream().map(Product::id).toList().equals(candidates)) return Optional.empty();
+                var visible = new ArrayList<ReadSearchableProducts.ProductDescription>();
+                for (Product candidate : aggregates) {
+                    if (!withinBudget.getAsBoolean()) return Optional.empty();
+                    var content = candidate.content();
+                    if ((long) content.name().codePointCount(0, content.name().length())
+                            + content.description().codePointCount(0, content.description().length()) > 10_000) {
+                        return Optional.empty();
+                    }
+                    switch (visibility(candidate).outcome()) {
+                        case VISIBLE -> visible.add(new ReadSearchableProducts.ProductDescription(
+                                candidate.id().value(), content.name(), content.description()));
+                        case NOT_FOUND, NOT_VISIBLE -> { }
+                        case EVIDENCE_UNCONFIRMED, AUTHORITY_UNAVAILABLE -> { return Optional.empty(); }
+                        case ERROR -> throw new IllegalStateException("Product visibility failed");
+                    }
+                }
+                return withinBudget.getAsBoolean() ? Optional.of(List.copyOf(visible)) : Optional.empty();
+            }));
+        } catch (TransactionException uncertainCompletion) {
+            throw new ReadSearchableProducts.CleanupUnconfirmed();
+        } catch (DataAccessResourceFailureException uncertainConnection) {
+            throw new ReadSearchableProducts.CleanupUnconfirmed();
+        } catch (DataAccessException unavailable) {
+            return Optional.empty();
         }
     }
 

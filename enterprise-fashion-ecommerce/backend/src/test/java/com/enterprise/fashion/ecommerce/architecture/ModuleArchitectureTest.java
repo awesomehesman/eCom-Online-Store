@@ -44,6 +44,19 @@ class ModuleArchitectureTest {
             .importPackages(ROOT_PACKAGE);
 
     @Test
+    void searchUsesProductApplicationContractAndHasNoProductionComposition() {
+        noClasses().that().resideInAPackage(ROOT_PACKAGE + ".search..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        ROOT_PACKAGE + ".product.adapter..", ROOT_PACKAGE + ".product.domain..",
+                        ROOT_PACKAGE + ".product.application.persistence..", ROOT_PACKAGE + ".product.application.port..",
+                        "..springframework.jdbc..", "java.sql..")
+                .check(PRODUCTION_CLASSES);
+        noClasses().that().resideOutsideOfPackage(ROOT_PACKAGE + ".search..")
+                .should().dependOnClassesThat().resideInAPackage(ROOT_PACKAGE + ".search..")
+                .check(PRODUCTION_CLASSES);
+    }
+
+    @Test
     void controlledRegistrationFoundationsRemainUnwiredAndOwnerLocal() {
         noClasses().that().resideOutsideOfPackage(ROOT_PACKAGE + ".customer..")
                 .should().dependOnClassesThat().resideInAnyPackage(
