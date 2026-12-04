@@ -604,7 +604,99 @@ class ControlledProductPublicationIntegrationTest {
         }
     }
 
+    @Test
+    @Tag("commercial-demo")
+    void serveIsolatedSearchDemo() throws Exception {
+        var state = Path.of(System.getenv("COMMERCIAL_DEMO_STATE"));
+        String port = System.getenv("COMMERCIAL_DEMO_PORT");
+        assertThat(port).matches("[0-9]{4,5}");
+        assertThat(POSTGRESQL.getHost()).isIn("localhost", "127.0.0.1");
+        assertThat(POSTGRESQL.getContainerInfo().getNetworkSettings().getPorts().getBindings()
+                .get(new ExposedPort(5432))).isNotEmpty()
+                .allSatisfy(binding -> assertThat(binding.getHostIp()).isEqualTo("127.0.0.1"));
+        Product first = null;
+        UUID firstAcceptance = null;
+        for (int index = 0; index < 22; index++) {
+            String id = "search-fixture-%02d".formatted(index);
+            String name = index == 0 ? "<b>Café linen</b>" : "Café linen " + index;
+            var product = demoProduct(state, port, id, name, false, "searchqa7np %+ woven obsolete-replace obsolete-clear obsolete-leave");
+            var acceptance = accept(product);
+            var publication = command(product);
+            authority.grant(publication, Action.PUBLISH, acceptance.operation());
+            assertThat(operations.publish(publication, acceptance.operation())).isEqualTo(Mutation.COMMITTED);
+            if (index == 0) {
+                first = product;
+                firstAcceptance = acceptance.operation();
+            }
+        }
+        demoProduct(state, port, "search-fixture-draft", "Café draft", false, "searchqa7np %+ woven obsolete-replace obsolete-clear obsolete-leave");
+        publish(demoProduct(state, port, "search-fixture-nonmatch", "Café without literal punctuation", false,
+                "searchqa7np woven"));
+
+        Files.writeString(state.resolve("backend.tmp"), Integer.toString(backendPort));
+        Files.move(state.resolve("backend.tmp"), state.resolve("backend-port"), StandardCopyOption.ATOMIC_MOVE);
+        SearchCleanupExercise exercise = null;
+        boolean privacyVerified = false;
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+        try {
+            while (!Files.exists(state.resolve("stop")) && System.nanoTime() < deadline) {
+                if (Files.deleteIfExists(state.resolve("withdraw-search-first"))) {
+                    var withdrawal = command(first);
+                    authority.grant(withdrawal, Action.WITHDRAW, firstAcceptance);
+                    assertThat(operations.withdraw(withdrawal, firstAcceptance)).isEqualTo(Mutation.COMMITTED);
+                    Files.writeString(state.resolve("search-first-withdrawn"), "");
+                }
+                if (Files.deleteIfExists(state.resolve("block-search"))) {
+                    exercise = new SearchCleanupExercise();
+                    cleanupFixture.install(exercise);
+                    Files.writeString(state.resolve("search-block-armed"), "");
+                }
+                if (exercise != null && exercise.cleanupEntered.getCount() == 0) {
+                    assertThat(exercise.backendPids).hasSize(2).doesNotHaveDuplicates();
+                    assertThat(exercise.cancellationStates).containsExactlyInAnyOrder("57014", "57014");
+                    Files.writeString(state.resolve("search-blocked"), "");
+                }
+                if (Files.deleteIfExists(state.resolve("release-search"))) {
+                    assertThat(exercise).isNotNull();
+                    assertThat(exercise.work.get()).isEqualTo(2);
+                    assertThat(exercise.boundConnections.get()).isEqualTo(2);
+                    assertThat(exercise.releasedConnections.get()).isZero();
+                    cleanupFixture.override.set(null);
+                    exercise.releaseCleanup.complete(null);
+                    await(exercise.cleaned);
+                    assertThat(exercise.releasedConnections.get()).isEqualTo(2);
+                    exercise = null;
+                    Files.writeString(state.resolve("search-released"), "");
+                }
+                if (Files.deleteIfExists(state.resolve("verify-search-privacy"))) {
+                    assertThat(jdbc.sql("SELECT count(*) FROM identity.spring_session")
+                            .query(Integer.class).single()).isZero();
+                    assertThat(jdbc.sql("SELECT count(*) FROM identity.spring_session_attributes")
+                            .query(Integer.class).single()).isZero();
+                    assertThat(jdbc.sql("""
+                            SELECT count(*) FROM information_schema.tables
+                            WHERE table_schema = 'search' OR (table_schema IN ('public', 'product')
+                              AND table_name IN ('search_query', 'search_history', 'search_cursor'))
+                            """).query(Integer.class).single()).isZero();
+                    privacyVerified = true;
+                    Files.writeString(state.resolve("search-privacy-verified"), "");
+                }
+                Thread.sleep(20);
+            }
+        } finally {
+            cleanupFixture.override.set(null);
+            if (exercise != null) exercise.releaseCleanup.complete(null);
+        }
+        assertThat(privacyVerified).as("Integrated browser privacy checkpoint").isTrue();
+    }
+
     private Product demoProduct(Path state, String port, String identifier, String name, boolean coat) throws Exception {
+        return demoProduct(state, port, identifier, name, coat,
+                coat ? "A tailored coat for cool weather." : "A softly woven scarf for layering.");
+    }
+
+    private Product demoProduct(Path state, String port, String identifier, String name, boolean coat,
+            String description) throws Exception {
         var id = new ProductId(identifier);
         var draft = new Product(id, ProductFamily.APPAREL, ProductAttributeStandard.INITIAL, coat, true);
         products.create(draft);
@@ -653,7 +745,7 @@ class ControlledProductPublicationIntegrationTest {
             assets.add(asset);
         }
         updates.update(new UpdateDraftProduct.Command(id, draft.revision(),
-                new ProductContent(name, coat ? "A tailored coat for cool weather." : "A softly woven scarf for layering."),
+                new ProductContent(name, description),
                 variants, images));
         var product = products.load(id).orElseThrow();
         for (int index = 0; index < images.size(); index++) {

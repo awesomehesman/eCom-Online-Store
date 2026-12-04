@@ -12,7 +12,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { once } from 'node:events';
 
 const frontend = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const root = join(frontend, 'dist/storefront/browser');
+const search = process.argv.includes('--search-verify');
+const root = join(frontend, search ? 'dist/search-qualification/browser' : 'dist/storefront/browser');
+let searchCalls = 0;
 const state = await mkdtemp(join(tmpdir(), 'storefront-commercial-'));
 const started = Date.now();
 const cartSecret = randomBytes(32).toString("hex");
@@ -37,7 +39,8 @@ try {
   const key = join(state, 'key.pem');
   await run('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
     '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', cert]);
-  await run('npm', ['run', 'build'], { cwd: frontend });
+  if (search) await run('./node_modules/.bin/ng', ['build', '--configuration', 'search-qualification'], { cwd: frontend });
+  else await run('npm', ['run', 'build'], { cwd: frontend });
   const certificate = await readFile(cert);
   const pin = createHash('sha256').update(new X509Certificate(certificate).publicKey.export({
     type: 'spki', format: 'der',
@@ -48,9 +51,19 @@ try {
       const path = decodeURIComponent(new URL(req.url, 'https://127.0.0.1').pathname);
       const cart = path === '/api/v1/checkout' || path === '/api/v1/purchase' || /^\/api\/v1\/cart(?:\/(?:bootstrap|operations|reconcile))?$/.test(path);
       if (req.method !== 'GET' && !(cart && req.method === 'POST')) { res.writeHead(405).end(); return; }
-      if (cart || path === '/api/v1/products' || path.startsWith('/api/v1/products/')) {
+      const searchCall = search && path === '/api/v1/search/products';
+      if (cart || searchCall || path === '/api/v1/products' || path.startsWith('/api/v1/products/')) {
         if (req.method === 'POST' && !/^[1-9]\d{0,3}$/.test(req.headers['content-length'] ?? '')) {
           res.writeHead(413).end(); return;
+        }
+        if (searchCall) {
+          res.removeHeader('Cache-Control');
+          if (req.headers.cookie || req.headers.authorization || req.headers.referer || req.headers['x-correlation-id']
+              || req.headers['cache-control'] !== 'no-store') {
+            res.writeHead(400).end();
+            return;
+          }
+          searchCalls++;
         }
         if (!backendPort) { res.writeHead(503).end(); return; }
         const headers = { accept: req.headers.accept, 'x-correlation-id': req.headers['x-correlation-id'] };
@@ -60,16 +73,34 @@ try {
           }
         }
         for (const key of Object.keys(headers)) if (!headers[key]) delete headers[key];
+        const hold = searchCall && new URL(req.url, 'https://127.0.0.1')
+          .searchParams.get('q')?.startsWith('obsolete-');
+        const trial = hold ? searchCalls : null;
         const call = upstream({ hostname: '127.0.0.1', port: backendPort, path: req.url, method: req.method, headers }, result => {
-          res.writeHead(result.statusCode, result.headers);
-          result.pipe(res);
+          if (!hold) {
+            res.writeHead(result.statusCode, result.headers);
+            result.pipe(res);
+            return;
+          }
+          // Hold only delivery. The upstream Search completes and its response is never substituted.
+          void (async () => {
+            const chunks = [];
+            for await (const chunk of result) chunks.push(chunk);
+            await writeFile(join(state, 'search-held'), String(trial));
+            const deadline = performance.now() + 10000;
+            while (!res.destroyed && performance.now() < deadline
+                && !(await stat(join(state, 'release-search-' + trial)).catch(() => null))) await delay(20);
+            if (!res.destroyed) res.writeHead(result.statusCode, result.headers).end(Buffer.concat(chunks));
+            await writeFile(join(state, 'search-hold-finished-' + trial), res.destroyed ? 'cancelled' : 'delivered');
+          })().catch(() => res.destroy());
         });
         call.on('error', () => res.writeHead(502).end());
         res.on('close', () => call.destroy());
         req.pipe(call);
         return;
       }
-      const media = /^\/demo-media\/(demo-(?:coat|scarf|purchase)-art-[0-2]\.png)$/.exec(path);
+      const searchMedia = search && /^\/demo-media\/(search-fixture-[0-9]{2}-art-0\.png)$/.exec(path);
+      const media = searchMedia || /^\/demo-media\/(demo-(?:coat|scarf|purchase)-art-[0-2]\.png)$/.exec(path);
       const file = media ? join(state, media[1]) : resolve(root, '.' + (extname(path) ? path : '/index.html'));
       if (!media && !file.startsWith(root + '/')) { res.writeHead(404).end(); return; }
       if (!(await stat(file)).isFile()) { res.writeHead(404).end(); return; }
@@ -91,7 +122,9 @@ try {
   // inherited Spring, datasource and Flyway overrides cannot select another database.
   const localTools = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
     ['PATH', 'HOME', 'JAVA_HOME', 'TMPDIR', 'GRADLE_USER_HOME', 'COMMERCIAL_PURCHASE_SCENARIO'].includes(name)));
-  backend = run('./gradlew', ['--offline', '--no-daemon', '--dependency-verification=strict', 'commercialDemo'], {
+  backend = run('./gradlew', ['--offline', '--no-daemon', '--dependency-verification=strict', 'commercialDemo',
+    ...(search ? ['--tests', '*ControlledProductPublicationIntegrationTest.serveIsolatedSearchDemo']
+      : ['--tests', '*ControlledProductPublicationIntegrationTest.serveIsolatedCommercialDemo'])], {
     cwd: resolve(frontend, '../backend'), detached: true,
     env: { ...localTools, COMMERCIAL_CART_SECRET: cartSecret, COMMERCIAL_CART_BOOTSTRAP_LIFETIME: cartBootstrapLifetime, COMMERCIAL_DEMO_STATE: state, COMMERCIAL_DEMO_PORT: String(server.address().port) },
   }).then(() => { stopping = true; }, failure => { stopping = true; return failure; });
@@ -105,8 +138,8 @@ try {
   }
   if (!backendPort) throw (stopping && await backend) || new Error('Commercial backend readiness timed out');
   console.log(`Storefront: ${url}\nBackend: http://127.0.0.1:${backendPort}\nChrome SPKI: ${pin}`);
-  if (process.argv.includes('--verify')) {
-    await run(process.execPath, ['scripts/verify-accessibility.mjs'], {
+  if (search || process.argv.includes('--verify')) {
+    await run(process.execPath, ['scripts/verify-accessibility.mjs', ...(search ? ['--search-integrated'] : [])], {
       cwd: frontend, env: { ...process.env, COMMERCIAL_CART_SECRET: cartSecret, COMMERCIAL_DEMO_URL: url, COMMERCIAL_DEMO_SPKI: pin, COMMERCIAL_DEMO_STATE: state },
     });
   } else {
