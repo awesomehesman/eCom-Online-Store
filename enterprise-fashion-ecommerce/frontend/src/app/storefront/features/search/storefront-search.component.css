@@ -1,0 +1,7 @@
+:host { display: block; min-inline-size: 0; }
+.search-controls { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.search-controls input { flex: 1 1 16rem; min-inline-size: 0; }
+input, button { font: inherit; min-block-size: 2.75rem; }
+ul { padding-inline-start: 1.5rem; }
+li + li { margin-block-start: 0.5rem; }
+h2:focus { outline: 3px solid currentColor; outline-offset: 3px; }

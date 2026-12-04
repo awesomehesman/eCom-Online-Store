@@ -1,6 +1,9 @@
 <app-storefront-page-state state="catalogue" />
 <section aria-labelledby="catalogue-heading">
   <h2 #catalogueHeading id="catalogue-heading" tabindex="-1">Catalogue</h2>
+  @if (searchEntry; as path) {
+    <a [routerLink]="path">Search products</a>
+  }
   <p role="status" aria-atomic="true">{{ announce() ? store.statusMessage() : '' }}</p>
   @if (store.page(); as currentPage) {
     <app-product-summary-list [page]="currentPage" />

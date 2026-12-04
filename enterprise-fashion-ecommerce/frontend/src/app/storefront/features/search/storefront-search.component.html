@@ -1,0 +1,32 @@
+<h1>Search products</h1>
+@let current = state();
+<form (submit)="submit($event)" aria-label="Product search" novalidate>
+  <label for="product-search-query">Search term</label>
+  <div class="search-controls">
+    <input #query id="product-search-query" type="search" autocomplete="off" spellcheck="false" maxlength="320"
+           aria-describedby="search-hint search-feedback" (input)="abandon()"
+           [attr.aria-invalid]="current.kind === 'invalid' || current.kind === 'invalid-input' ? 'true' : null">
+    <button type="submit">Search</button>
+    <button type="button" (click)="clear()">Clear</button>
+  </div>
+  <p id="search-hint">Enter 2 to 80 characters and up to eight words.</p>
+</form>
+<section aria-labelledby="search-results-heading">
+  <h2 #resultsHeading id="search-results-heading" tabindex="-1">Search results</h2>
+  <p role="status" aria-atomic="true">{{ status(current) }}</p>
+  <p id="search-feedback" role="alert" aria-atomic="true">{{ feedback(current.kind) }}</p>
+  @if (current.kind === 'page' && current.page.items.length > 0) {
+    <ul>
+      @for (product of current.page.items; track product.productId) {
+        <li><a [routerLink]="['/products', product.productId]">{{ product.name }}</a></li>
+      }
+    </ul>
+    @if (current.page.nextCursor !== null) {
+      <button type="button" (click)="next()">Show next products</button>
+    }
+  } @else if (current.kind === 'restart') {
+    <button type="button" (click)="restart()">Restart Search</button>
+  } @else if (current.kind === 'throttled' || current.kind === 'unavailable' || current.kind === 'error') {
+    <button type="button" (click)="restart()">Try Search again</button>
+  }
+</section>

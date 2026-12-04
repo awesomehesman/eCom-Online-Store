@@ -7,7 +7,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { join, resolve, extname } from 'node:path';
 import assert from 'node:assert/strict';
 
-const root = resolve('dist/storefront/browser');
+const searchQualification = process.argv.includes('--search-qualification');
+const root = resolve(searchQualification ? 'dist/search-qualification/browser' : 'dist/storefront/browser');
+let searchRequests = 0;
+let searchPrivate = true;
+const searchCursor = 'synthetic_cursor_marker';
+const searchQuery = 'synthetic linen + café';
+const searchName = '<b>Fixture linen</b>';
 let assetFailure;
 // Synthetic catalogue responses only: these checks do not contact a real backend.
 let catalogueFixture = { status: 503, body: null };
@@ -16,7 +22,28 @@ let catalogueRequestCount = 0;
 let commercialFixtureCalls = 0;
 const server = createServer(async (req, res) => {
   try {
-    const pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+    const url = new URL(req.url, 'http://localhost');
+    const pathname = decodeURIComponent(url.pathname);
+    if (searchQualification && pathname === '/api/v1/search/products') {
+      searchRequests++;
+      searchPrivate &&= !req.headers.cookie && !req.headers.referer && !req.headers['x-correlation-id']
+        && req.headers['cache-control'] === 'no-store' && url.searchParams.get('pageSize') === '20';
+      const term = url.searchParams.get('q');
+      const cursor = url.searchParams.get('cursor');
+      const matched = term === searchQuery;
+      const status = term === 'synthetic unavailable' ? 503 : cursor === searchCursor ? 409 : 200;
+      const body = status === 200
+        ? { items: matched ? Array.from({ length: 20 }, (_, index) => ({
+          productId: 'fixture-' + String(index).padStart(2, '0'), name: index === 0 ? searchName : 'Fixture product',
+        })) : [], pageSize: 20, nextCursor: matched ? searchCursor : null,
+        source: 'PRODUCT', coverage: 'COMPLETE', currentness: 'REVALIDATED_FOR_RESPONSE' }
+        : { type: 'about:blank', title: 'Synthetic diagnostic', status,
+          code: status === 409 ? 'SEARCH_RESTART_REQUIRED' : 'SEARCH_UNAVAILABLE', correlationId: 'browser-fixture' };
+      res.writeHead(status, { 'Content-Type': status === 200 ? 'application/json' : 'application/problem+json',
+        'Cache-Control': 'no-store', 'X-Correlation-ID': 'browser-fixture', 'Referrer-Policy': 'no-referrer' });
+      res.end(JSON.stringify(body));
+      return;
+    }
     if (pathname === '/api/v1/products') {
       catalogueRequestCount++;
       const fixture = catalogueFixture;
@@ -386,16 +413,70 @@ async function verifyCommercialDemo() {
   console.log('PASS: real Chrome → Angular → Spring Boot → PostgreSQL catalogue, exact variants, media, refresh and unconfirmed commercial facts');
 }
 
+async function verifySearchQualification() {
+  await ready('Welcome to the storefront');
+  await evaluate("document.cookie = 'fixture=synthetic; path=/'; "
+    + "Array.from(document.querySelectorAll('main a')).find(link => link.pathname === '/search').focus()");
+  await key('Enter', 'Enter', 13);
+  await ready('Search products');
+  assert.equal(await evaluate('location.pathname + location.search'), '/search');
+  assert.equal(await evaluate('document.activeElement.id'), 'main-content');
+  await key('Tab', 'Tab', 9);
+  assert.equal(await evaluate('document.activeElement.id'), 'product-search-query');
+  assert.equal(await evaluate('document.activeElement.labels[0].textContent'), 'Search term');
+  assert.equal(await evaluate('getComputedStyle(document.activeElement).outlineStyle'), 'solid');
+  await key('Enter', 'Enter', 13);
+  await waitFor("document.querySelector('main section [role=alert]').textContent.includes('Enter a search term')");
+  assert.equal(searchRequests, 0);
+  await command('Input.insertText', { text: searchQuery }, session);
+  assert.equal(searchRequests, 0);
+  await key('Enter', 'Enter', 13);
+  await waitFor("document.querySelector('main section [role=status]').textContent === '20 products on this page.'");
+  assert.equal(searchRequests, 1);
+  assert.equal(await evaluate("document.querySelector('main ul a').textContent"), searchName);
+  assert.equal(await evaluate("document.querySelector('main ul a').getAttribute('href')"), '/products/fixture-00');
+  assert.equal(await evaluate("document.querySelector('main ul a').children.length"), 0);
+  await evaluate("Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Show next products').focus()");
+  await key('Enter', 'Enter', 13);
+  await waitFor("document.querySelector('main section [role=alert]').textContent.includes('have changed')");
+  assert.equal(await evaluate('document.activeElement.id'), 'search-results-heading');
+  await key('Tab', 'Tab', 9);
+  assert.equal(await evaluate('document.activeElement.textContent.trim()'), 'Restart Search');
+  await key('Enter', 'Enter', 13);
+  await waitFor("document.querySelector('main section [role=status]').textContent === '20 products on this page.'");
+  assert.equal(searchRequests, 3);
+
+  for (const [term, feedback] of [['synthetic empty', 'No products match'],
+    ['synthetic unavailable', 'temporarily unavailable']]) {
+    await evaluate("(() => { const field = document.querySelector('input[type=search]'); field.focus(); field.select(); })()");
+    await command('Input.insertText', { text: term }, session);
+    await key('Enter', 'Enter', 13);
+    await waitFor("document.querySelector('main').textContent.includes(" + JSON.stringify(feedback) + ")");
+  }
+  assert.equal(searchRequests, 5);
+  assert.equal(searchPrivate, true);
+  assert.equal(await evaluate('location.pathname + location.search'), '/search');
+  assert.equal(await evaluate('localStorage.length + sessionStorage.length'), 0);
+  assert.equal(await evaluate("document.querySelector('meta[name=referrer]').content"), 'no-referrer');
+  await command('Emulation.setDeviceMetricsOverride', { width: 320, height: 720, deviceScaleFactor: 1, mobile: true }, session);
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+  console.log('PASS: synthetic Search keyboard submission, safe links, restart focus, empty/unavailable, credential omission and responsive layout');
+}
+
 try {
   const { targetId } = await command('Target.createTarget', { url: 'about:blank' });
   ({ sessionId: session } = await command('Target.attachToTarget', { targetId, flatten: true }));
   await command('Page.enable', {}, session);
   await command('Page.navigate', { url: base }, session);
-  if (demoUrl) {
+  if (searchQualification) {
+    assert.equal(demoUrl, undefined);
+    await verifySearchQualification();
+  } else if (demoUrl) {
     await verifyCommercialDemo();
     await verifyCartDemo();
   } else {
   await ready('Welcome to the storefront');
+  assert.equal(await evaluate("Array.from(document.querySelectorAll('main a')).some(link => link.pathname === '/search')"), false);
   assert.equal(await evaluate(`document.querySelectorAll('main').length`), 1);
   assert.equal(await evaluate(`document.querySelector('nav a').getAttribute('aria-current')`), 'page');
 
@@ -431,7 +512,7 @@ try {
   await checkContext('Welcome to the storefront', 'Storefront', 'page');
   console.log('PASS: browser Back/Forward restore route, title, main focus and current location');
 
-  for (const path of ['/', '/missing']) {
+  for (const path of ['/', '/missing', '/search']) {
     await command('Page.navigate', { url: base + path }, session);
     const heading = path === '/' ? 'Welcome to the storefront' : 'Page not available';
     const title = path === '/' ? 'Storefront' : 'Page not available';
