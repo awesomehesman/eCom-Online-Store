@@ -635,9 +635,15 @@ class ControlledProductPublicationIntegrationTest {
 
         Files.writeString(state.resolve("backend.tmp"), Integer.toString(backendPort));
         Files.move(state.resolve("backend.tmp"), state.resolve("backend-port"), StandardCopyOption.ATOMIC_MOVE);
+        String reviewLimit = System.getenv("COMMERCIAL_SEARCH_REVIEW_SECONDS");
+        boolean interactive = reviewLimit != null;
+        int sessionSeconds = interactive ? Integer.parseInt(reviewLimit) : 300;
+        assertThat(sessionSeconds).isBetween(1, 3600);
         SearchCleanupExercise exercise = null;
         boolean privacyVerified = false;
-        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(sessionSeconds);
+        long blockExpiry = 0;
+        long blockExpiryMillis = 0;
         try {
             while (!Files.exists(state.resolve("stop")) && System.nanoTime() < deadline) {
                 if (Files.deleteIfExists(state.resolve("withdraw-search-first"))) {
@@ -647,26 +653,52 @@ class ControlledProductPublicationIntegrationTest {
                     Files.writeString(state.resolve("search-first-withdrawn"), "");
                 }
                 if (Files.deleteIfExists(state.resolve("block-search"))) {
-                    exercise = new SearchCleanupExercise();
+                    if (interactive && exercise != null) continue;
+                    if (interactive) {
+                        Files.deleteIfExists(state.resolve("search-blocked"));
+                        Files.deleteIfExists(state.resolve("search-released"));
+                    }
+                    exercise = new SearchCleanupExercise(interactive ? 120 : 10);
+                    blockExpiry = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+                    blockExpiryMillis = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(120);
                     cleanupFixture.install(exercise);
                     Files.writeString(state.resolve("search-block-armed"), "");
                 }
-                if (exercise != null && exercise.cleanupEntered.getCount() == 0) {
+                if (exercise != null && exercise.cleanupEntered.getCount() == 0
+                        && !Files.exists(state.resolve("search-blocked"))) {
                     assertThat(exercise.backendPids).hasSize(2).doesNotHaveDuplicates();
                     assertThat(exercise.cancellationStates).containsExactlyInAnyOrder("57014", "57014");
-                    Files.writeString(state.resolve("search-blocked"), "");
-                }
-                if (Files.deleteIfExists(state.resolve("release-search"))) {
-                    assertThat(exercise).isNotNull();
-                    assertThat(exercise.work.get()).isEqualTo(2);
                     assertThat(exercise.boundConnections.get()).isEqualTo(2);
                     assertThat(exercise.releasedConnections.get()).isZero();
+                    Files.writeString(state.resolve("search-blocked.tmp"), interactive ? Long.toString(blockExpiryMillis) : "");
+                    Files.move(state.resolve("search-blocked.tmp"), state.resolve("search-blocked"),
+                            StandardCopyOption.ATOMIC_MOVE);
+                }
+                boolean release = Files.deleteIfExists(state.resolve("release-search"));
+                boolean expired = interactive && exercise != null && System.nanoTime() >= blockExpiry;
+                if (release || expired) {
+                    if (exercise == null && interactive) continue;
+                    assertThat(exercise).isNotNull();
+                    boolean bothHeld = exercise.cleanupEntered.getCount() == 0;
+                    if (!interactive) assertThat(bothHeld).isTrue();
+                    if (bothHeld) {
+                        assertThat(exercise.work.get()).isEqualTo(2);
+                        assertThat(exercise.boundConnections.get()).isEqualTo(2);
+                        assertThat(exercise.releasedConnections.get()).isZero();
+                    }
                     cleanupFixture.override.set(null);
                     exercise.releaseCleanup.complete(null);
-                    await(exercise.cleaned);
-                    assertThat(exercise.releasedConnections.get()).isEqualTo(2);
+                    if (bothHeld) {
+                        await(exercise.cleaned);
+                        assertThat(exercise.releasedConnections.get()).isEqualTo(2);
+                    }
                     exercise = null;
-                    Files.writeString(state.resolve("search-released"), "");
+                    if (interactive) Files.deleteIfExists(state.resolve("search-blocked"));
+                    Files.writeString(state.resolve("search-released.tmp"), bothHeld
+                            ? (expired ? "expired; cleanup confirmed" : "cleanup confirmed")
+                            : "released; two-worker cleanup evidence unavailable");
+                    Files.move(state.resolve("search-released.tmp"), state.resolve("search-released"),
+                            StandardCopyOption.ATOMIC_MOVE);
                 }
                 if (Files.deleteIfExists(state.resolve("verify-search-privacy"))) {
                     assertThat(jdbc.sql("SELECT count(*) FROM identity.spring_session")
@@ -683,11 +715,20 @@ class ControlledProductPublicationIntegrationTest {
                 }
                 Thread.sleep(20);
             }
+            if (interactive && System.nanoTime() >= deadline) {
+                Files.writeString(state.resolve("search-session-expired"), "");
+            }
         } finally {
             cleanupFixture.override.set(null);
-            if (exercise != null) exercise.releaseCleanup.complete(null);
+            if (exercise != null) {
+                exercise.releaseCleanup.complete(null);
+                if (interactive && exercise.cleanupEntered.getCount() == 0) {
+                    await(exercise.cleaned);
+                    assertThat(exercise.releasedConnections.get()).isEqualTo(2);
+                }
+            }
         }
-        assertThat(privacyVerified).as("Integrated browser privacy checkpoint").isTrue();
+        if (!interactive) assertThat(privacyVerified).as("Integrated browser privacy checkpoint").isTrue();
     }
 
     private Product demoProduct(Path state, String port, String identifier, String name, boolean coat) throws Exception {
@@ -3324,6 +3365,12 @@ class ControlledProductPublicationIntegrationTest {
     }
 
     private static final class SearchCleanupExercise {
+        final int holdSeconds;
+
+        SearchCleanupExercise() { this(10); }
+
+        SearchCleanupExercise(int holdSeconds) { this.holdSeconds = holdSeconds; }
+
         final AtomicInteger work = new AtomicInteger();
         final AtomicInteger boundConnections = new AtomicInteger();
         final AtomicInteger releasedConnections = new AtomicInteger();
@@ -3374,7 +3421,7 @@ class ControlledProductPublicationIntegrationTest {
                             active.boundConnections.incrementAndGet();
                         }
                         active.cleanupEntered.countDown();
-                        active.releaseCleanup.orTimeout(10, TimeUnit.SECONDS).join();
+                        active.releaseCleanup.orTimeout(active.holdSeconds, TimeUnit.SECONDS).join();
                     }
                 });
                 try {
