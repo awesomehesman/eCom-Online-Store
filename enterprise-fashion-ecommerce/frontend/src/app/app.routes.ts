@@ -1,4 +1,5 @@
 import { Routes } from '@angular/router';
+import { searchRoutes } from './storefront/search-composition';
 
 export const routes: Routes = [
   {
@@ -25,6 +26,7 @@ export const routes: Routes = [
     loadComponent: () => import('./storefront/features/checkout/checkout-page.component')
       .then(m => m.CheckoutPageComponent),
   },
+  ...searchRoutes,
   {
     path: '**',
     title: 'Page not available',

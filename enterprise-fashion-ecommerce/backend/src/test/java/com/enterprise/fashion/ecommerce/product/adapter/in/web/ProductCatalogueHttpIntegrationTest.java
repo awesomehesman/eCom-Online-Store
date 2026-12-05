@@ -66,6 +66,29 @@ class ProductCatalogueHttpIntegrationTest {
     @Autowired private JdbcIndexedSessionRepository sessions;
     @MockitoSpyBean private ProductPersistenceService products;
 
+    @Autowired private org.springframework.context.ApplicationContext context;
+
+    @Test
+    void normalCatalogueRuntimeHasNoSearchHandlerOrControlledPublicationAuthority() throws Exception {
+        String path = "/api/v1/search/products";
+        var request = new org.springframework.mock.web.MockHttpServletRequest("GET", path);
+        org.springframework.web.util.ServletRequestPathUtils.parseAndCache(request);
+        for (var mapping : context.getBeansOfType(
+                org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping.class).values()) {
+            assertThat(mapping.getHandler(request)).isNull();
+        }
+        for (var mapping : context.getBeansOfType(
+                org.springframework.web.servlet.function.support.RouterFunctionMapping.class).values()) {
+            assertThat(mapping.getHandler(request)).isNull();
+        }
+        assertThat(context.containsBean("searchRoutes")).isFalse();
+        assertThat(context.getBeansOfType(
+                com.enterprise.fashion.ecommerce.product.application.usecase.ProductPublicationOperations.class)).isEmpty();
+        assertThat(context.getBeansOfType(
+                com.enterprise.fashion.ecommerce.product.application.usecase.ProductPublicationOperations.Authority.class)).isEmpty();
+        http.perform(get(path).param("q", "linen")).andExpect(status().is4xxClientError());
+    }
+
     @Test
     void normalStartupConcealsCommercialRouteWithNoStoreAndNoSession() throws Exception {
         fixture("commercial-disabled", "PUBLISHED");

@@ -30,6 +30,17 @@
               "outputHashing": "all",
               "sourceMap": false
             },
+            "search-qualification": {
+              "index": { "input": "src/index.search-qualification.html", "output": "index.html" },
+              "fileReplacements": [
+                {
+                  "replace": "src/app/storefront/search-composition.ts",
+                  "with": "src/app/storefront/search-composition.qualification.ts"
+                }
+              ],
+              "outputPath": "dist/search-qualification",
+              "sourceMap": false
+            },
             "development": {
               "optimization": false,
               "sourceMap": true
@@ -43,6 +54,9 @@
           "configurations": {
             "development": {
               "buildTarget": "storefront:build:development"
+            },
+            "search-qualification": {
+              "buildTarget": "storefront:build:search-qualification"
             }
           },
           "defaultConfiguration": "development"

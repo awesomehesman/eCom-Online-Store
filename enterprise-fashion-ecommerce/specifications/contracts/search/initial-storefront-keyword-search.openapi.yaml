@@ -1,0 +1,161 @@
+openapi: 3.1.0
+info:
+  title: Initial Storefront Keyword Search
+  version: 1.0.0
+  description: Approved wire contract for bounded controlled anonymous Product discovery. Operational activation remains deferred.
+  x-status: Approved
+  x-authoritative: false
+  x-owner: Search
+externalDocs:
+  description: Ownership, matching, controlled bounds and acceptance
+  url: initial-storefront-keyword-search-contract.md
+paths:
+  /api/v1/search/products:
+    get:
+      operationId: searchStorefrontProducts
+      summary: Search currently eligible Products
+      description: >-
+        Safe anonymous retrieval without session creation or renewal. Reject duplicate
+        and unknown query parameters, malformed UTF-8 and malformed percent encoding.
+        The 409 outcome requires a restart without a cursor. All qualification limits
+        belong exclusively to controlled qualification. Redact the raw query and complete
+        cursor equally at every request and telemetry boundary.
+      security: []
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: >-
+            UTF-8 text, at most 320 decoded bytes. After the companion's normalization,
+            require 2–80 code points and at most eight terms before deduplication.
+            Match every distinct term as a literal substring across eligible Product name
+            and description. Whitespace-only and invalid inputs yield 400.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 320
+          example: linen shirt
+        - name: pageSize
+          in: query
+          description: Maximum result count for the page. Continuation uses the same effective size.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: cursor
+          in: query
+          description: >-
+            Canonical base64url continuation, at most 512 ASCII bytes. The unkeyed
+            marker checks consistency and provides neither confidentiality nor authenticity.
+            Treat the complete cursor as sensitive derived query data. It grants no
+            authorization. Revalidate the current eligible set on every request.
+          schema:
+            $ref: '#/components/schemas/Cursor'
+      responses:
+        '200':
+          description: >-
+            Complete page within the bounded Product source. An empty match set has
+            empty items and a null continuation. Order is ascending public Product ID
+            by unsigned UTF-8 bytes. Results confer no commercial or publication authority.
+          headers: &commonHeaders
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+            X-Correlation-ID:
+              required: true
+              schema: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchPage'
+              example:
+                items: []
+                pageSize: 20
+                nextCursor: null
+                source: PRODUCT
+                coverage: COMPLETE
+                currentness: REVALIDATED_FOR_RESPONSE
+        '400':
+          description: Invalid request, parameter, or malformed cursor.
+          headers: *commonHeaders
+          content: &problemContent
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/SearchProblem'
+        '409':
+          description: Well-formed continuation incompatible with the current query or result context. Restart without it.
+          headers: *commonHeaders
+          content: *problemContent
+        '429':
+          description: No controlled execution permit is available. No work is queued.
+          headers: *commonHeaders
+          content: *problemContent
+        '500':
+          description: Unexpected internal error. No result items are returned.
+          headers: *commonHeaders
+          content: *problemContent
+        '503':
+          description: Required Product evidence or complete coverage could not be established within budget. No partial results are returned.
+          headers: *commonHeaders
+          content: *problemContent
+components:
+  schemas:
+    Cursor:
+      type: string
+      minLength: 1
+      maxLength: 512
+      pattern: '^[A-Za-z0-9_-]+$'
+    SearchPage:
+      type: object
+      additionalProperties: false
+      required: [items, pageSize, nextCursor, source, coverage, currentness]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          description: Length never exceeds pageSize. Public Product IDs are unique.
+          items:
+            $ref: '#/components/schemas/ProductMatch'
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 50
+        nextCursor:
+          description: Null if there is no further authorized match.
+          oneOf:
+            - $ref: '#/components/schemas/Cursor'
+            - type: 'null'
+        source: { const: PRODUCT }
+        coverage: { const: COMPLETE }
+        currentness: { const: REVALIDATED_FOR_RESPONSE }
+    ProductMatch:
+      type: object
+      additionalProperties: false
+      required: [productId, name]
+      properties:
+        productId:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,128}$'
+        name:
+          type: string
+    SearchProblem:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, code, correlationId]
+      description: >-
+        RFC 9457 Problem Details. Status matches HTTP status. Use a stable code for
+        each outcome and a safe generic title. Omit raw criteria, cursor, request URI
+        and protected internal information. Correlation matches X-Correlation-ID.
+      properties:
+        type: { type: string, const: 'about:blank' }
+        title: { type: string }
+        status: { type: integer, enum: [400, 409, 429, 500, 503] }
+        code: { type: string, enum: [INVALID_SEARCH_REQUEST, SEARCH_RESTART_REQUIRED, SEARCH_THROTTLED, SEARCH_ERROR, SEARCH_UNAVAILABLE] }
+        correlationId: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' }
+      oneOf:
+        - properties: { status: { const: 400 }, code: { const: INVALID_SEARCH_REQUEST } }
+        - properties: { status: { const: 409 }, code: { const: SEARCH_RESTART_REQUIRED } }
+        - properties: { status: { const: 429 }, code: { const: SEARCH_THROTTLED } }
+        - properties: { status: { const: 500 }, code: { const: SEARCH_ERROR } }
+        - properties: { status: { const: 503 }, code: { const: SEARCH_UNAVAILABLE } }
