@@ -11,6 +11,8 @@ on:
       - "enterprise-fashion-ecommerce/backend/**"
       - ".github/workflows/backend-gradle-baseline.yml"
       - ".github/dependabot.yml"
+      - "scripts/validate-gradle-baseline.sh"
+      - "enterprise-fashion-ecommerce/specifications/decisions/DEC-0001-backend-build-tool-dependency-management.md"
 
 permissions:
   contents: read
@@ -27,6 +29,16 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Verify Wrapper against DEC-0001
+        id: governed-gradle
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(bash ../../scripts/validate-gradle-baseline.sh \
+            ../specifications/decisions/DEC-0001-backend-build-tool-dependency-management.md \
+            gradle/wrapper/gradle-wrapper.properties)"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
       - name: Set up Java 21
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -42,13 +54,13 @@ jobs:
 
       - name: Verify Java and Gradle versions
         shell: bash
+        env:
+          GOVERNED_GRADLE_VERSION: ${{ steps.governed-gradle.outputs.version }}
         run: |
           set -euo pipefail
           java_major="$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^[[:space:]]*java\.version = \([0-9][0-9]*\).*/\1/p')"
           test "$java_major" = "21"
-          wrapper_version="$(sed -n 's#^distributionUrl=.*\/gradle-\([0-9][0-9.]*\)-bin\.zip$#\1#p' gradle/wrapper/gradle-wrapper.properties)"
-          test -n "$wrapper_version"
-          ./gradlew --version | grep -Fx "Gradle $wrapper_version"
+          ./gradlew --version | grep -Fx "Gradle $GOVERNED_GRADLE_VERSION"
 
       - name: Run checks with strict dependency verification
         run: ./gradlew clean check --dependency-verification=strict

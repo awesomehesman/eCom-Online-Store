@@ -1,9 +1,9 @@
 ---
 title: DECISIONS
-version: 1.0.125
+version: 1.0.126
 status: Approved
 owner: Architecture
-last_updated: 2026-12-03
+last_updated: 2026-12-05
 authoritative: true
 review_cycle: Quarterly
 ---
@@ -827,6 +827,7 @@ The exception MUST be explicit, time-bound, auditable, and reviewed before expir
 
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
+| 1.0.126 | 2026-12-05 | Approved | Indexed the DEC-0001 prospective Gradle 8.14.8 admission target, current develop evidence and required Wrapper consistency check. Effectiveness remains conditional on accountable review, required CI and authorized integration. |
 | 1.0.125 | 2026-12-03 | Approved | Recorded the Gradle 8.14.7 baseline restoration path and deferred prospective 8.14.8 admission outside PRODUCT-05 integration. Preserved earlier evidence and applicable reviews. |
 | 1.0.124 | 2026-12-03 | Approved | Indexed the prospective DEC-0001 Gradle 8.14.8 conditional Engineering and Security disposition and verified candidate evidence. Effectiveness remains subject to applicable review and authorized integration. |
 | 1.0.123 | 2026-12-03 | Approved | Synchronized the DEC-0028 v0.1.1 deferred PAYMENT-07 cross-reference while preserving Proposed status and unselected method and provider policy. |
