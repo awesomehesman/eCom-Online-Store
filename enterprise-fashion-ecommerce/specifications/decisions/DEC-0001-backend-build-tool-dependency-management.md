@@ -56,6 +56,14 @@ The repository-wide backend baseline MUST use:
 
 No unrelated dependency or library is selected by this Accepted decision. Acceptance authorizes creation of the executable build baseline in a separate governed change, but Spring Boot backend implementation MUST NOT begin until that baseline and its required validation evidence are complete.
 
+## Governed Gradle admission target
+
+```text
+Gradle admission target: 8.14.8 94da89692fc3ca6d2d0ce6bb48548762ea0f1897ba444286f5c7f3759c7af651
+```
+
+This single operative tuple identifies the version and binary distribution SHA-256 tested by the required backend baseline workflow. In a pull request, the tuple is the candidate for the proposed merge tree. The admitted baseline remains Gradle 8.14.7 until the 8.14.8 conditions below are satisfied and this amendment is integrated into `develop` with authorization. After authorized integration, the tuple is the effective baseline for that branch. A version change must update this tuple in the same governed change as the Wrapper. CI verifies consistency and technical controls. Accountable disposition and authorized integration establish effectiveness.
+
 ## Gradle Version Baseline and Security Amendment
 
 Gradle 8.14.5 remains the effective baseline until the 8.14.7 amendment passes validation and is integrated into `develop` with authorization. At that point, Gradle 8.14.7 becomes the exact build-tool and committed Wrapper release.
@@ -131,15 +139,17 @@ records the December disposition and leaves the November integration history int
   The working-tree build configuration, dependency lock, verification
   metadata and Wrapper files were preserved.
 
-### Admission deferred for PRODUCT-05
+### Historical deferral for PRODUCT-05
 
-Gradle 8.14.7 remains the effective release. Restore the exact Wrapper
-admitted through [PR #324](https://github.com/awesomehesman/eCom-Online-Store/pull/324)
-from commit `8d00ca6`, retaining the existing strict dependency verification
-and lock state. This action preserves the prospective 8.14.8 disposition and
-candidate evidence above as history. Merging PRODUCT-05 does not admit 8.14.8.
-A later, separately authorized baseline change must record applicable review,
-required checks, authorized integration and prospective effectiveness.
+The PRODUCT-05 disposition deferred 8.14.8 and directed restoration of exact Gradle 8.14.7 from [PR #324](https://github.com/awesomehesman/eCom-Online-Store/pull/324) at `8d00ca6`, preserving strict verification and locks. Neither PRODUCT-05 integration nor the earlier PR #331 admitted 8.14.8.
+
+### Prospective effectiveness on current develop
+
+[PR #345](https://github.com/awesomehesman/eCom-Online-Store/pull/345) integrated the verified 8.14.8 Wrapper candidate at `a38e3bf789818064b9a7b6430cbe54651c2bca6e`. Its required checks passed. This was technical integration of the Wrapper bytes. Exact-version admission remained pending.
+
+The [develop run 47453415111](https://github.com/awesomehesman/eCom-Online-Store/actions/runs/47453415111) for `ba3de1e1fcda25e9b8e46c3d529e603ac810d1d4` verified Wrapper integrity, Java 21 and the pinned Gradle version, strict backend checks, unchanged regenerated locks and byte-reproducible ordinary JARs. [PR #346 dependency review](https://github.com/awesomehesman/eCom-Online-Store/actions/runs/47452381108/job/145457181529) passed on the same backend tree. The prior qualification above supplies the exact distribution provenance, scoped security and licensing evidence, and executable JAR build evidence on its recorded commit.
+
+Engineering and Security's December 3 CONFIRM WITH CONDITIONS remains attributable. Closure of those conditions against the current candidate, qualified human review of the workflow change under SECURITY-STANDARDS §37.1, any other applicable independent or specialist review, and fresh required CI on the admission change remain prerequisites. Gradle 8.14.8 becomes effective prospectively only after those prerequisites and authorized integration into `develop` are satisfied. Java 21, Spring Boot 3.5.16, dependency locks, strict verification, and publication and distribution obligations remain governed by their existing requirements. This amendment grants no production release authority.
 
 #### Controlled build security triage
 
