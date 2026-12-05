@@ -26,6 +26,7 @@ import java.io.ByteArrayOutputStream;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -37,6 +38,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -140,7 +143,29 @@ class StorefrontSearchIntegrationTest extends ControlledPublicationFixture {
         assertThat(page.getBody().path("items").size()).isEqualTo(1);
         String cursor = page.getBody().path("nextCursor").asText();
         assertThat(cursor).matches("[A-Za-z0-9_-]+");
-        var next = http.getForEntity(path + "?q=coat&pageSize=1&cursor=" + cursor, JsonNode.class);
+        var decoder = java.util.Base64.getUrlDecoder();
+        var encoder = java.util.Base64.getUrlEncoder().withoutPadding();
+        byte[] cursorBytes = decoder.decode(cursor);
+        assertThat(cursorBytes[0]).isEqualTo((byte) 1);
+        String continuation = path + "?q=coat&pageSize=1&cursor=";
+        String padded = cursor + "=";
+        assertCursorProblem(continuation + "{cursor}", 400, padded, cursor);
+        String shortFrame = encoder.encodeToString(new byte[]{1});
+        assertCursorProblem(continuation + "{cursor}", 400, shortFrame);
+        cursorBytes[0] = 3;
+        String unsupportedVersion = encoder.encodeToString(cursorBytes);
+        assertCursorProblem(continuation + "{cursor}", 400, unsupportedVersion);
+
+        byte[] absentAnchor = "absent-cursor-product".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        String forged = encoder.encodeToString(java.nio.ByteBuffer.allocate(1 + absentAnchor.length + 32)
+                .put((byte) 1).put(absentAnchor).put(cursorBytes, cursorBytes.length - 32, 32).array());
+        assertCursorProblem(continuation + "{cursor}", 409, forged);
+        assertCursorProblem(path + "?q=cursor-keyword-substitution&pageSize=1&cursor={cursor}",
+                409, cursor, "cursor-keyword-substitution");
+        assertCursorProblem(path + "?q=coat&pageSize=2&cursor={cursor}", 409, cursor);
+
+        // Explicit default ordering is compatible with a v1 cursor issued when sort was omitted.
+        var next = http.getForEntity(continuation + "{cursor}&sort=product-id-asc", JsonNode.class, cursor);
         assertThat(next.getStatusCode().value()).isEqualTo(200);
         assertThat(next.getBody().path("items").get(0).path("productId"))
                 .isNotEqualTo(page.getBody().path("items").get(0).path("productId"));
@@ -154,7 +179,7 @@ class StorefrontSearchIntegrationTest extends ControlledPublicationFixture {
         var invalid = http.getForEntity(malformed, JsonNode.class);
         assertThat(invalid.getStatusCode().value()).isEqualTo(400);
         assertThat(invalid.getBody().path("code").asText()).isEqualTo("INVALID_SEARCH_REQUEST");
-        assertSearchTotals(before, Map.of(SUCCESS_200, 2L, RESTART_409, 1L, INVALID_400, 1L));
+        assertSearchTotals(before, Map.of(SUCCESS_200, 2L, RESTART_409, 4L, INVALID_400, 4L));
     }
 
     @Test
@@ -197,7 +222,10 @@ class StorefrontSearchIntegrationTest extends ControlledPublicationFixture {
             var first = callers.submit(() -> http.getForEntity(path, JsonNode.class));
             var second = callers.submit(() -> http.getForEntity(path, JsonNode.class));
             try {
-                await(exercise.cleanupEntered);
+                assertThat(exercise.cleanupEntered.await(10, TimeUnit.SECONDS))
+                        .as("both cleanup callbacks (remaining=%s, entered traversal=%s, cancellation states=%s)",
+                                exercise.cleanupEntered.getCount(), exercise.work.get(), exercise.cancellationStates)
+                        .isTrue();
                 assertThat(exercise.backendPids).hasSize(2).doesNotHaveDuplicates();
                 assertThat(exercise.cancellationStates).containsExactlyInAnyOrder("57014", "57014");
                 assertThat(exercise.completions).containsExactlyInAnyOrder(
@@ -205,7 +233,7 @@ class StorefrontSearchIntegrationTest extends ControlledPublicationFixture {
                 for (var result : List.of(first, second)) {
                     var timeout = result.get(5, TimeUnit.SECONDS);
                     assertThat(timeout.getStatusCode().value()).isEqualTo(503);
-                    assertThat(timeout.getBody().path("code").asText()).isEqualTo("SEARCH_UNAVAILABLE");
+                    assertUnavailableWithoutItems(timeout);
                 }
                 for (int attempt = 0; attempt < 3; attempt++) {
                     var throttled = http.getForEntity(path, JsonNode.class);
@@ -666,6 +694,15 @@ class StorefrontSearchIntegrationTest extends ControlledPublicationFixture {
             var rejected = http.getForEntity(target + "51", JsonNode.class);
             assertThat(rejected.getStatusCode().value()).isEqualTo(400);
             assertThat(rejected.getBody().path("code").asText()).isEqualTo("INVALID_SEARCH_REQUEST");
+
+            String filtered = StorefrontSearchController.PATH + "?q=" + term + "&colour=BLACK&pageSize=50";
+            var filteredFirst = http.getForEntity(filtered, JsonNode.class);
+            assertThat(searchIds(filteredFirst)).containsExactlyElementsOf(expected.subList(0, 50));
+            String filteredCursor = filteredFirst.getBody().path("nextCursor").asText();
+            assertThat(java.util.Base64.getUrlDecoder().decode(filteredCursor)[0]).isEqualTo((byte) 2);
+            var filteredSecond = http.getForEntity(filtered + "&cursor=" + filteredCursor, JsonNode.class);
+            assertThat(searchIds(filteredSecond)).containsExactlyElementsOf(expected.subList(50, 52));
+            assertThat(filteredSecond.getBody().path("nextCursor").isNull()).isTrue();
         } finally {
             unpublishSearchFixtures(scopes);
             assertThat(searchableCandidateCount()).isEqualTo(baseline);
@@ -733,6 +770,306 @@ class StorefrontSearchIntegrationTest extends ControlledPublicationFixture {
         } finally {
             unpublishSearchFixtures(scopes);
         }
+    }
+
+    @Test
+    void filtersPublishedVariantsAndRestartsSortedContinuationAfterWithdrawal() throws Exception {
+        var zulu = fixture("filter-zulu", false, true, new ProductContent("Zulu", "linen fixture"));
+        var alpha = fixture("filter-alpha", false, true, new ProductContent("Alpha", "linen fixture"));
+        publishSearchFixture(publicationsToClean, zulu);
+        publishSearchFixture(publicationsToClean, alpha);
+        String path = StorefrontSearchController.PATH;
+        var all = http.getForEntity(path + "?size={size}&colour=BLACK&sort=name-asc",
+                JsonNode.class, "Apparel:M");
+        assertThat(searchIds(all)).containsExactly(alpha.id().value(), zulu.id().value());
+        assertThat(all.getBody().path("items").get(0).size()).isEqualTo(2);
+        assertThat(all.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(all.getHeaders().getFirst("Referrer-Policy")).isEqualTo("no-referrer");
+        assertThat(searchIds(http.getForEntity(path + "?size={size}", JsonNode.class, "Footwear:UK:7"))).isEmpty();
+        assertThat(http.getForEntity(path + "?colour=BLACK&colour=BLACK", JsonNode.class)
+                .getStatusCode().value()).isEqualTo(400);
+        String original = path + "?q=linen&size=Apparel:M&colour=BLACK&sort=name-asc&pageSize=1";
+        var first = http.getForEntity(original, JsonNode.class);
+        assertThat(searchIds(first)).containsExactly(alpha.id().value());
+        var cursor = first.getBody().path("nextCursor").asText();
+        assertThat(java.util.Base64.getUrlDecoder().decode(cursor)[0]).isEqualTo((byte) 2);
+        assertCursorProblem(original.replace("Apparel:M", "Apparel:L") + "&cursor={cursor}", 409, cursor, "Apparel:L");
+        // BLACK is the only canonical Colour. Removal is a valid criteria change.
+        assertCursorProblem(original.replace("&colour=BLACK", "") + "&cursor={cursor}", 409, cursor);
+        assertCursorProblem(original.replace("colour=BLACK", "colour=black") + "&cursor={cursor}", 400, cursor, "black");
+        assertCursorProblem(original.replace("name-asc", "product-id-asc") + "&cursor={cursor}", 409, cursor);
+        assertCursorProblem(path + "?q=linen&pageSize=1&cursor={cursor}", 409, cursor);
+
+        var legacy = http.getForEntity(path + "?q=linen&pageSize=1", JsonNode.class);
+        assertThat(legacy.getStatusCode().value()).isEqualTo(200);
+        String legacyCursor = legacy.getBody().path("nextCursor").asText();
+        assertThat(java.util.Base64.getUrlDecoder().decode(legacyCursor)[0]).isEqualTo((byte) 1);
+        assertCursorProblem(original + "&cursor={cursor}", 409, legacyCursor);
+
+        var next = http.getForEntity(original + "&cursor={cursor}", JsonNode.class, cursor);
+        assertThat(searchIds(next)).containsExactly(zulu.id().value());
+        assertThat(next.getBody().path("nextCursor").isNull()).isTrue();
+        withdrawSupportingBinding(zulu, zulu.media().getFirst());
+        assertThat(http.getForEntity(original + "&cursor={cursor}", JsonNode.class, cursor)
+                .getStatusCode().value()).isEqualTo(409);
+    }
+
+    private void assertCursorProblem(String request, int status, String cursor, String... privateCriteria) {
+        var response = http.getForEntity(request, JsonNode.class, cursor);
+        assertThat(response.getStatusCode().value()).as("cursor problem status").isEqualTo(status);
+        var headers = response.getHeaders();
+        assertThat(headers.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+        assertThat(headers.getCacheControl()).isEqualTo("no-store");
+        assertThat(headers.getFirst("Referrer-Policy")).isEqualTo("no-referrer");
+        String correlation = headers.getFirst("X-Correlation-ID");
+        assertThat(correlation).isNotNull();
+        assertThat(UUID.fromString(correlation).toString()).isEqualTo(correlation);
+        var expected = json.createObjectNode().put("type", "about:blank")
+                .put("title", status == 400 ? "Bad Request" : "Conflict")
+                .put("status", status)
+                .put("code", status == 400 ? "INVALID_SEARCH_REQUEST" : "SEARCH_RESTART_REQUIRED")
+                .put("correlationId", correlation);
+        var problem = response.getBody();
+        assertThat(problem).isEqualTo(expected);
+        assertThat(problem.has("items")).isFalse();
+        assertThat(problem.has("nextCursor")).isFalse();
+        String diagnostic = problem.toString() + headers;
+        assertThat(diagnostic).doesNotContain(cursor);
+        for (String value : privateCriteria) assertThat(diagnostic).doesNotContain(value);
+    }
+
+    @Test
+    void reusesTwentyOneBoundedVariantsWithoutReloadAndFailsClosedWhenBudgetCannotBeProven() throws Exception {
+        var published = maximumFootwearProduct("filter-bound-" + UUID.randomUUID());
+        var id = published.id();
+        publishSearchFixture(publicationsToClean, published);
+
+        var observed = org.mockito.Mockito.mock(ProductPersistencePort.class,
+                org.mockito.AdditionalAnswers.delegatesTo(productStore));
+        var source = new PostgresSearchableProductRead(
+                composition(observed, jdbc, json, authority, transaction(transactionManager)), jdbc);
+        var evidence = source.read(System.nanoTime() + TimeUnit.SECONDS.toNanos(2), true).orElseThrow();
+        assertThat(evidence).singleElement().satisfies(product -> assertThat(product.variants()).hasSize(21));
+        org.mockito.Mockito.verify(observed).loadAllForFilteredSearch(List.of(id));
+        org.mockito.Mockito.verify(observed, org.mockito.Mockito.never()).load(id);
+
+        // A 22nd distinct configuration cannot be admitted by the actual schema.
+        // Inject the bounded-port exhaustion outcome and verify the real HTTP boundary.
+        org.mockito.Mockito.doReturn(Optional.empty()).when(observed).loadAllForFilteredSearch(List.of(id));
+        cleanupFixture.override.set(source);
+        try {
+            var exhausted = http.getForEntity(StorefrontSearchController.PATH + "?size={size}",
+                    JsonNode.class, "Footwear:UK:13");
+            assertThat(exhausted.getStatusCode().value()).isEqualTo(503);
+            assertThat(exhausted.getBody().path("code").asText()).isEqualTo("SEARCH_UNAVAILABLE");
+            assertThat(exhausted.getBody().has("items")).isFalse();
+        } finally {
+            cleanupFixture.override.set(null);
+        }
+    }
+
+    @Autowired
+    private org.springframework.data.jdbc.core.JdbcAggregateTemplate aggregateTemplate;
+
+    @Test
+    void measuresFilteredWorkloadAtNinetyNineOneHundredAndTheOverflowSentinel() throws Exception {
+        var retrievedRows = new java.util.concurrent.atomic.AtomicInteger();
+        var projectedTuples = new java.util.concurrent.atomic.AtomicInteger();
+        var measuredJdbc = org.mockito.Mockito.mock(JdbcClient.class, org.mockito.AdditionalAnswers.delegatesTo(jdbc));
+        org.mockito.Mockito.doAnswer(invocation -> measureVariantQuery(invocation.getArgument(0), retrievedRows))
+                .when(measuredJdbc).sql(org.mockito.ArgumentMatchers.contains("CROSS JOIN LATERAL"));
+        var persistence = new com.enterprise.fashion.ecommerce.product.adapter.out.persistence.PostgresProductPersistenceAdapter(
+                aggregateTemplate, measuredJdbc);
+        var observed = org.mockito.Mockito.mock(ProductPersistencePort.class,
+                org.mockito.AdditionalAnswers.delegatesTo(persistence));
+        var windows = new java.util.concurrent.CopyOnWriteArrayList<Integer>();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            var ids = persistence.findCatalogueCandidateIdsAfter(invocation.getArgument(0), invocation.getArgument(1));
+            windows.add(ids.size());
+            return ids;
+        }).when(observed).findCatalogueCandidateIdsAfter(org.mockito.ArgumentMatchers.nullable(ProductId.class),
+                org.mockito.ArgumentMatchers.anyInt());
+        var measured = new PostgresSearchableProductRead(
+                composition(observed, jdbc, json, authority, transaction(transactionManager)), jdbc);
+        try {
+            for (int count = 1; count <= 101; count++) {
+                var product = maximumFootwearProduct("max-filter-%03d".formatted(count));
+                publishSearchFixture(publicationsToClean, product);
+                if (count < 99) continue;
+                var observation = new AtomicReference<java.util.concurrent.CompletableFuture<WorkloadCompletion>>();
+                var probe = org.mockito.Mockito.mock(PostgresSearchableProductRead.class,
+                        org.mockito.AdditionalAnswers.delegatesTo(measured));
+                org.mockito.Mockito.doAnswer(invocation -> {
+                    var completion = observation.getAndSet(null);
+                    if (completion == null) return Optional.empty();
+                    long deadline = invocation.getArgument(0);
+                    boolean confirmed = false;
+                    try {
+                        var view = measured.read(deadline, true);
+                        view.ifPresent(items -> {
+                            assertThat(items).allSatisfy(item -> assertThat(item.variants()).hasSize(21));
+                            projectedTuples.set(items.stream().mapToInt(item -> item.variants().size()).sum());
+                        });
+                        confirmed = true;
+                        return view;
+                    } finally {
+                        completion.complete(new WorkloadCompletion(Thread.currentThread(), confirmed,
+                                System.nanoTime() >= deadline || Thread.currentThread().isInterrupted()));
+                    }
+                }).when(probe).read(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.eq(true));
+                cleanupFixture.installWorkload(probe, json);
+                String path = StorefrontSearchController.PATH + "?size={size}&pageSize=50";
+                var first = verifyWorkloadPage("first", count, 1, path, new Object[]{"Footwear:UK:13"},
+                        windows, retrievedRows, projectedTuples, observed, observation);
+                if (first.getStatusCode().value() == 200) {
+                    var cursor = first.getBody().path("nextCursor").asText();
+                    assertThat(cursor).isNotBlank();
+                    verifyWorkloadPage("continuation", count, 51, path + "&cursor={cursor}",
+                            new Object[]{"Footwear:UK:13", cursor}, windows, retrievedRows, projectedTuples, observed,
+                            observation);
+                }
+                cleanupFixture.removeWorkload();
+            }
+        } finally {
+            cleanupFixture.removeWorkload();
+        }
+    }
+
+    private record WorkloadCompletion(Thread worker, boolean cleanupConfirmed, boolean deadlineElapsedOrInterrupted) {}
+
+    private org.springframework.http.ResponseEntity<JsonNode> verifyWorkloadPage(String page, int candidates, int firstId,
+            String path, Object[] parameters,
+            List<Integer> windows, AtomicInteger retrievedRows, AtomicInteger projectedTuples,
+            ProductPersistencePort observed,
+            AtomicReference<java.util.concurrent.CompletableFuture<WorkloadCompletion>> observation) throws Exception {
+        windows.clear();
+        retrievedRows.set(0);
+        projectedTuples.set(0);
+        org.mockito.Mockito.clearInvocations(observed);
+        var read = new java.util.concurrent.CompletableFuture<WorkloadCompletion>();
+        assertThat(observation.compareAndSet(null, read)).isTrue();
+        long start = System.nanoTime();
+        var response = http.getForEntity(path, JsonNode.class, parameters);
+        long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        int status = response.getStatusCode().value();
+        // The deadline may be reached before the worker calls Product. Close the probe
+        // if it was never claimed so no late worker can update these request's counters.
+        boolean readNotEntered = observation.compareAndSet(read, null);
+        WorkloadCompletion completion = readNotEntered ? null : read.get(5, TimeUnit.SECONDS);
+        if (completion != null) {
+            assertThat(completion.worker().join(Duration.ofSeconds(5))).as("workload worker terminated").isTrue();
+        }
+        int retrieved = retrievedRows.get();
+        int projected = projectedTuples.get();
+        List<Integer> expectedWindows = List.of(25, 25, 25, candidates - 75);
+        assertThat(windows.size()).isLessThanOrEqualTo(expectedWindows.size());
+        assertThat(windows).containsExactlyElementsOf(expectedWindows.subList(0, windows.size()));
+        assertThat(retrieved).isBetween(0, Math.min(candidates, 100) * 22);
+        assertThat(projected).isBetween(0, Math.min(candidates, 100) * 21);
+        assertThat(projected).isLessThanOrEqualTo(retrieved);
+        org.mockito.Mockito.verify(observed, org.mockito.Mockito.never())
+                .load(org.mockito.ArgumentMatchers.any(ProductId.class));
+        org.mockito.Mockito.verify(observed, org.mockito.Mockito.never())
+                .loadAll(org.mockito.ArgumentMatchers.anyList());
+        org.mockito.Mockito.verify(observed, org.mockito.Mockito.atMostOnce())
+                .loadAllForFilteredSearch(org.mockito.ArgumentMatchers.anyList());
+
+        String outcome;
+        if (candidates == 101 && windows.equals(expectedWindows)) {
+            outcome = "overflow";
+            assertUnavailableWithoutItems(response);
+            assertThat(retrieved).isZero();
+            assertThat(projected).isZero();
+            org.mockito.Mockito.verify(observed, org.mockito.Mockito.never())
+                    .loadAllForFilteredSearch(org.mockito.ArgumentMatchers.anyList());
+        } else if (status == 200) {
+            outcome = "complete";
+            assertThat(candidates).isLessThanOrEqualTo(100);
+            assertThat(completion).as("successful workload reached the Product read").isNotNull();
+            assertThat(completion.cleanupConfirmed()).isTrue();
+            assertThat(completion.deadlineElapsedOrInterrupted()).isFalse();
+            assertThat(windows).containsExactlyElementsOf(expectedWindows);
+            assertThat(retrieved).isEqualTo(candidates * 21);
+            assertThat(projected).isEqualTo(candidates * 21);
+            org.mockito.Mockito.verify(observed).loadAllForFilteredSearch(java.util.stream.IntStream
+                    .rangeClosed(1, candidates).mapToObj(id -> new ProductId("max-filter-%03d".formatted(id))).toList());
+            assertThat(searchIds(response)).containsExactlyElementsOf(java.util.stream.IntStream
+                    .rangeClosed(firstId, Math.min(candidates, firstId + 49))
+                    .mapToObj(id -> "max-filter-%03d".formatted(id)).toList());
+            if (firstId > 1) assertThat(response.getBody().path("nextCursor").isNull()).isTrue();
+        } else {
+            assertUnavailableWithoutItems(response);
+            outcome = retrieved < candidates * 21 ? "unavailable-before-complete-retrieval"
+                    : projected < candidates * 21 ? "unavailable-before-complete-projection"
+                    : "unavailable-after-complete-projection";
+            if (candidates == 101) {
+                assertThat(retrieved).isZero();
+                assertThat(projected).isZero();
+            }
+        }
+        System.out.printf(("FILTER-D workload page=%s candidates=%d windows=%s retrievedRows=%d projectedTuples=%d "
+                + "http=%d elapsedMs=%d outcome=%s deadlineElapsedOrInterrupted=%s cleanup=%s hasItems=%s%n"),
+                page, candidates, windows, retrieved, projected, status, durationMs, outcome,
+                completion == null ? "not observed" : completion.deadlineElapsedOrInterrupted(),
+                completion == null ? "read not entered" : completion.cleanupConfirmed() ? "confirmed" : "unconfirmed",
+                response.getBody().has("items"));
+        return response;
+    }
+
+    private JdbcClient.StatementSpec measureVariantQuery(String sql, java.util.concurrent.atomic.AtomicInteger retrievedRows) {
+        var statement = jdbc.sql(sql);
+        var measured = org.mockito.Mockito.mock(JdbcClient.StatementSpec.class,
+                org.mockito.AdditionalAnswers.delegatesTo(statement));
+        org.mockito.Mockito.doAnswer(invocation -> {
+            statement.param("ids", invocation.getArgument(1, Object.class));
+            return measured;
+        }).when(measured).param(org.mockito.ArgumentMatchers.eq("ids"), org.mockito.ArgumentMatchers.any());
+        org.mockito.Mockito.doAnswer(invocation -> {
+            var actual = statement.query(invocation.getArgument(0, Class.class));
+            var query = org.mockito.Mockito.mock(JdbcClient.MappedQuerySpec.class,
+                    org.mockito.AdditionalAnswers.delegatesTo(actual));
+            org.mockito.Mockito.doAnswer(read -> {
+                var rows = actual.list();
+                retrievedRows.addAndGet(rows.size());
+                return rows;
+            }).when(query).list();
+            return query;
+        }).when(measured).query(org.mockito.ArgumentMatchers.any(Class.class));
+        return measured;
+    }
+
+    private void assertUnavailableWithoutItems(org.springframework.http.ResponseEntity<JsonNode> response) {
+        assertThat(response.getStatusCode().value()).isEqualTo(503);
+        assertThat(response.getBody().path("code").asText()).isEqualTo("SEARCH_UNAVAILABLE");
+        assertThat(response.getBody().has("items")).isFalse();
+        assertThat(response.getBody().has("nextCursor")).isFalse();
+    }
+
+    private Product maximumFootwearProduct(String identifier) throws Exception {
+        var id = new ProductId(identifier);
+        var draft = new Product(id, ProductFamily.FOOTWEAR, ProductAttributeStandard.INITIAL, true, true);
+        products.create(draft);
+        var image = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB), "png", image);
+        var asset = ingestion.ingest(id, image.toByteArray());
+        var media = new ProductMedia("hero-" + UUID.randomUUID(), id, null, asset.assetRevision(),
+                "https://media.example/footwear.png", "Footwear");
+        var variants = new java.util.ArrayList<ProductVariant>();
+        for (int half = 6; half <= 26; half++) {
+            var size = ProductSize.footwear("UK", java.math.BigDecimal.valueOf(half).divide(java.math.BigDecimal.valueOf(2)));
+            variants.add(new ProductVariant(new ProductVariantId(identifier + "-variant-" + half), id,
+                    new VariantConfiguration(ProductFamily.FOOTWEAR, ProductAttributeStandard.INITIAL,
+                            true, true, size, new ProductColour("BLACK")), null, null));
+        }
+        updates.update(new UpdateDraftProduct.Command(id, draft.revision(), new ProductContent("Shoe", "Black shoe"),
+                variants, List.of(media)));
+        var published = products.load(id).orElseThrow();
+        bindings.bind(new BindProductImageAssociation.Command(id, published.revision(), media.id(), published.revision(),
+                asset.assetId(), asset.assetRevision(), asset.sha256(), null));
+        authority.subjects.put(id, List.of(new MediaSubject(media.id(), asset.assetId().toString(),
+                asset.assetRevision(), published.revision(), null)));
+        return published;
+
     }
 
     private int searchableCandidateCount() {

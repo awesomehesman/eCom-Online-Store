@@ -4,7 +4,20 @@ import java.util.List;
 import java.util.Optional;
 
 public interface SearchableProductSource {
-    record ProductDescription(String productId, String name, String description) {
+    record VariantAttributes(String family, String size, String colour, boolean sizeApplicable,
+            boolean colourApplicable) {
+        @Override public String toString() { return "VariantAttributes[redacted]"; }
+    }
+
+    record ProductDescription(String productId, String name, String description, List<VariantAttributes> variants) {
+        public ProductDescription {
+            variants = List.copyOf(variants);
+        }
+
+        public ProductDescription(String productId, String name, String description) {
+            this(productId, name, description, List.of());
+        }
+
         @Override public String toString() { return "ProductDescription[public projection]"; }
     }
 
@@ -12,5 +25,9 @@ public interface SearchableProductSource {
         public CleanupUnconfirmed() { super("Search source cleanup unconfirmed"); }
     }
 
-    Optional<List<ProductDescription>> read(long deadlineNanos);
+    default Optional<List<ProductDescription>> read(long deadlineNanos) {
+        return read(deadlineNanos, false);
+    }
+
+    Optional<List<ProductDescription>> read(long deadlineNanos, boolean includeVariants);
 }

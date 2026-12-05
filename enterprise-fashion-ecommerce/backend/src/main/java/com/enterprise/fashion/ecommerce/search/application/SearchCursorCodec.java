@@ -9,8 +9,7 @@ import java.util.Base64;
 import java.util.List;
 
 final class SearchCursorCodec {
-    private static final byte VERSION = 1;
-    record Cursor(String anchor, byte[] marker) {
+    record Cursor(int version, String anchor, byte[] marker) {
         @Override public String toString() { return "Cursor[redacted]"; }
     }
 
@@ -20,18 +19,22 @@ final class SearchCursorCodec {
             throw new IllegalArgumentException("Invalid Search cursor");
         }
         byte[] bytes = Base64.getUrlDecoder().decode(value);
-        if (bytes.length < 34 || bytes[0] != VERSION || !encodeBytes(bytes).equals(value)) {
+        if (bytes.length < 34 || (bytes[0] != 1 && bytes[0] != 2) || !encodeBytes(bytes).equals(value)) {
             throw new IllegalArgumentException("Invalid Search cursor");
         }
         String anchor = new String(bytes, 1, bytes.length - 33, StandardCharsets.US_ASCII);
         if (!anchor.matches("[A-Za-z0-9_-]{1,128}")) throw new IllegalArgumentException("Invalid Search anchor");
-        return new Cursor(anchor, Arrays.copyOfRange(bytes, bytes.length - 32, bytes.length));
+        return new Cursor(bytes[0], anchor, Arrays.copyOfRange(bytes, bytes.length - 32, bytes.length));
     }
 
     String encode(String anchor, byte[] marker) {
+        return encode(1, anchor, marker);
+    }
+
+    String encode(int version, String anchor, byte[] marker) {
         byte[] id = anchor.getBytes(StandardCharsets.US_ASCII);
         return encodeBytes(ByteBuffer.allocate(1 + id.length + marker.length)
-                .put(VERSION).put(id).put(marker).array());
+                .put((byte) version).put(id).put(marker).array());
     }
 
     private String encodeBytes(byte[] value) {
@@ -39,12 +42,24 @@ final class SearchCursorCodec {
     }
 
     byte[] marker(List<String> terms, int pageSize, List<SearchStorefrontProducts.Match> matches) {
+        return marker("public-product-id-unsigned-utf8-v1", terms, pageSize, List.of(), matches);
+    }
+
+    byte[] filteredMarker(List<String> terms, String size, String colour, String sort, int pageSize,
+            List<SearchStorefrontProducts.Match> matches) {
+        return marker("storefront-product-filter-sort-v2", terms, pageSize,
+                List.of(size == null ? "" : size, colour == null ? "" : colour, sort), matches);
+    }
+
+    private byte[] marker(String scope, List<String> terms, int pageSize, List<String> criteria,
+            List<SearchStorefrontProducts.Match> matches) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            frame(digest, "public-product-id-unsigned-utf8-v1");
+            frame(digest, scope);
             number(digest, pageSize);
             number(digest, terms.size());
             terms.forEach(term -> frame(digest, term));
+            criteria.forEach(value -> frame(digest, value));
             number(digest, matches.size());
             for (var match : matches) {
                 frame(digest, match.productId());

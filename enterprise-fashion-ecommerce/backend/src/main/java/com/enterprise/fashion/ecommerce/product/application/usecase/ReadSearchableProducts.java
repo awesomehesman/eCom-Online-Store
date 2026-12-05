@@ -5,7 +5,20 @@ import java.util.Optional;
 
 /** Product-owned read contract. Only currently authorized descriptions cross this boundary. */
 public interface ReadSearchableProducts {
-    record ProductDescription(String productId, String name, String description) {
+    record VariantAttributes(String family, String size, String colour, boolean sizeApplicable,
+            boolean colourApplicable) {
+        @Override public String toString() { return "VariantAttributes[redacted]"; }
+    }
+
+    record ProductDescription(String productId, String name, String description, List<VariantAttributes> variants) {
+        public ProductDescription {
+            variants = List.copyOf(variants);
+        }
+
+        public ProductDescription(String productId, String name, String description) {
+            this(productId, name, description, List.of());
+        }
+
         @Override public String toString() { return "ProductDescription[public projection]"; }
     }
 
@@ -15,5 +28,9 @@ public interface ReadSearchableProducts {
     }
 
     /** Empty Optional signifies unproven coverage, not a verified empty source. */
-    Optional<List<ProductDescription>> read(long deadlineNanos);
+    default Optional<List<ProductDescription>> read(long deadlineNanos) {
+        return read(deadlineNanos, false);
+    }
+
+    Optional<List<ProductDescription>> read(long deadlineNanos, boolean includeVariants);
 }

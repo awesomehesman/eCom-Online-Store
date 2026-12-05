@@ -2,8 +2,30 @@ import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http
 import { Injectable, inject } from '@angular/core';
 import { Observable, catchError, map, of } from 'rxjs';
 
-export interface ProductSearchRequest {
-  readonly query: string;
+export const productSearchSizes = {
+  Apparel: ['Apparel:XS', 'Apparel:S', 'Apparel:M', 'Apparel:L', 'Apparel:XL', 'Apparel:XXL', 'Apparel:XXXL'],
+  Footwear: [
+    'Footwear:UK:3', 'Footwear:UK:3.5', 'Footwear:UK:4', 'Footwear:UK:4.5',
+    'Footwear:UK:5', 'Footwear:UK:5.5', 'Footwear:UK:6', 'Footwear:UK:6.5',
+    'Footwear:UK:7', 'Footwear:UK:7.5', 'Footwear:UK:8', 'Footwear:UK:8.5',
+    'Footwear:UK:9', 'Footwear:UK:9.5', 'Footwear:UK:10', 'Footwear:UK:10.5',
+    'Footwear:UK:11', 'Footwear:UK:11.5', 'Footwear:UK:12', 'Footwear:UK:12.5', 'Footwear:UK:13',
+  ],
+  Accessories: ['Accessories:ONE_SIZE'],
+} as const;
+export type SearchFamily = keyof typeof productSearchSizes;
+export type SearchSize = (typeof productSearchSizes)[SearchFamily][number];
+export type SearchColour = 'BLACK';
+export type SearchSort = 'product-id-asc' | 'name-asc';
+
+export interface ProductSearchCriteria {
+  readonly query?: string;
+  readonly size?: SearchSize;
+  readonly colour?: SearchColour;
+  readonly sort?: SearchSort;
+}
+
+export interface ProductSearchRequest extends ProductSearchCriteria {
   readonly pageSize: number;
   readonly cursor: string | null;
 }
@@ -64,7 +86,7 @@ function readJson(text: unknown, limit: number): { value: unknown; fields: numbe
   }
 }
 
-function readPage(text: unknown, pageSize: number): SearchObservation {
+function readPage(text: unknown, pageSize: number, sort: SearchSort | undefined): SearchObservation {
   const parsed = readJson(text, 65_536);
   const value = parsed?.value;
   if (!shape(value, ['items', 'pageSize', 'nextCursor', 'source', 'coverage', 'currentness'])
@@ -79,11 +101,14 @@ function readPage(text: unknown, pageSize: number): SearchObservation {
     return { kind: 'error' };
   }
   const items: SearchMatch[] = [];
+  const ids = new Set<string>();
   for (const item of value['items'] as unknown[]) {
     if (!shape(item, ['productId', 'name']) || !matches(item['productId'], productId) || typeof item['name'] !== 'string'
-        || (items.length > 0 && item['productId'] <= items[items.length - 1].productId)) {
+        || ids.has(item['productId'])
+        || (sort !== 'name-asc' && items.length > 0 && item['productId'] <= items[items.length - 1].productId)) {
       return { kind: 'error' };
     }
+    ids.add(item['productId']);
     items.push({ productId: item['productId'], name: item['name'] });
   }
   return { kind: 'page', page: { items, nextCursor } };
@@ -109,14 +134,19 @@ export class ProductSearchClient {
   private readonly http = inject(HttpClient);
 
   search(request: ProductSearchRequest): Observable<SearchObservation> {
-    const params: Record<string, string> = { q: request.query, pageSize: String(request.pageSize) };
+    const params: Record<string, string> = {};
+    if (request.query !== undefined) params['q'] = request.query;
+    if (request.size !== undefined) params['size'] = request.size;
+    if (request.colour !== undefined) params['colour'] = request.colour;
+    if (request.sort !== undefined) params['sort'] = request.sort;
+    params['pageSize'] = String(request.pageSize);
     if (request.cursor !== null) params['cursor'] = request.cursor;
     return this.http.get('/api/v1/search/products', {
       params, observe: 'response', responseType: 'text', credentials: 'omit', cache: 'no-store',
       headers: { Accept: 'application/json, application/problem+json', 'Cache-Control': 'no-store' },
     }).pipe(
       map(response => response.status === 200 && safeHeaders(response.headers, 'application/json')
-        ? readPage(response.body, request.pageSize) : { kind: 'error' as const }),
+        ? readPage(response.body, request.pageSize, request.sort) : { kind: 'error' as const }),
       catchError((error: unknown) => of(readProblem(error))),
     );
   }

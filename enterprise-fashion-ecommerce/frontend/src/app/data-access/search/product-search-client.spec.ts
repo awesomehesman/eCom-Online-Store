@@ -1,7 +1,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { ProductSearchClient, SearchObservation } from './product-search-client';
+import { ProductSearchClient, SearchObservation, productSearchSizes } from './product-search-client';
 
 const path = '/api/v1/search/products';
 const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Correlation-ID': 'synthetic-id' };
@@ -41,6 +41,38 @@ describe('ProductSearchClient', () => {
     expect(request.headers.get('Cache-Control')).toBe('no-store');
     pending.flush(JSON.stringify(page), { headers });
     expect(result).toEqual({ kind: 'page', page: { items: page.items, nextCursor: page.nextCursor } });
+  });
+
+  it('encodes each canonical Size for filter-only browsing and omits absent criteria', () => {
+    const sizes = Object.values(productSearchSizes).flat();
+    expect(new Set(sizes).size).toBe(29);
+    for (const size of sizes) {
+      client.search({ size, pageSize: 1, cursor: null }).subscribe();
+      const pending = http.expectOne(req => req.url === path);
+      expect(pending.request.urlWithParams).toBe(path + '?size=' + size + '&pageSize=1');
+      pending.flush(JSON.stringify(page), { headers });
+    }
+    client.search({
+      query: 'linen & silk', size: 'Apparel:M', colour: 'BLACK', sort: 'name-asc', pageSize: 1, cursor: 'kept',
+    }).subscribe();
+    const pending = http.expectOne(req => req.url === path);
+    expect(pending.request.urlWithParams).toBe(path
+      + '?q=linen%20%26%20silk&size=Apparel:M&colour=BLACK&sort=name-asc&pageSize=1&cursor=kept');
+    pending.flush(JSON.stringify(page), { headers });
+  });
+
+  it('preserves Name A–Z server order and rejects duplicates in either order mode', () => {
+    const items = [{ productId: 'Z', name: 'Alpha' }, { productId: 'A', name: 'Zulu' }];
+    const observations: SearchObservation[] = [];
+    for (const [sort, results] of [
+      ['name-asc', items], ['name-asc', [items[0], items[0]]], ['product-id-asc', items],
+    ] as const) {
+      client.search({ colour: 'BLACK', sort, pageSize: 2, cursor: null }).subscribe(result => observations.push(result));
+      const req = http.expectOne(req => req.url === path);
+      expect(req.request.params.get('sort')).toBe(sort);
+      req.flush(JSON.stringify({ ...page, items: results, pageSize: 2, nextCursor: null }), { headers });
+    }
+    expect(observations).toEqual([{ kind: 'page', page: { items, nextCursor: null } }, { kind: 'error' }, { kind: 'error' }]);
   });
 
   it('accepts a verified empty page only with coherent metadata and headers', () => {

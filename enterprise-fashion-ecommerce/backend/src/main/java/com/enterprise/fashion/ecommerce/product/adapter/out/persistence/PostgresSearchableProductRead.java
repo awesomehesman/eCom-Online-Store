@@ -20,7 +20,7 @@ public final class PostgresSearchableProductRead implements ReadSearchableProduc
     }
 
     @Override
-    public Optional<List<ProductDescription>> read(long deadlineNanos) {
+    public Optional<List<ProductDescription>> read(long deadlineNanos, boolean includeVariants) {
         return publication.readSearchableProducts(() -> {
             long remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
             if (remaining <= 0 || Thread.currentThread().isInterrupted()) {
@@ -38,7 +38,7 @@ public final class PostgresSearchableProductRead implements ReadSearchableProduc
                     .query((row, index) -> row.getString(1)).single();
             return true;
         }, () -> deadlineNanos - System.nanoTime() > 0 && !Thread.currentThread().isInterrupted(),
-                this::descriptionsFit);
+                this::descriptionsFit, includeVariants);
     }
 
     private boolean descriptionsFit(List<ProductId> candidates) {

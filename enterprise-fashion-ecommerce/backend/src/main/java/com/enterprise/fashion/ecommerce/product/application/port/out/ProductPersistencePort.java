@@ -35,6 +35,11 @@ public interface ProductPersistencePort {
      */
     List<Product> loadAll(List<ProductId> ids);
 
+    /** Empty when the complete batch cannot fit the filtered Search Variant budget. */
+    default Optional<List<Product>> loadAllForFilteredSearch(List<ProductId> ids) {
+        return Optional.empty();
+    }
+
     /**
      * Internal IDs in ascending unsigned UTF-8 byte order, strictly after the optional boundary.
      * Requires a consistent snapshot transaction. Limit is 1–101 (one lookahead beyond a

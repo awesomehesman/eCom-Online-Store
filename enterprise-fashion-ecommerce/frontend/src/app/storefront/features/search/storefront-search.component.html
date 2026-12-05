@@ -2,17 +2,67 @@
 @let current = state();
 <form (submit)="submit($event)" aria-label="Product search" novalidate>
   <label for="product-search-query">Search term</label>
+  <input #query id="product-search-query" type="search" autocomplete="off" spellcheck="false" maxlength="320"
+         aria-describedby="search-hint search-feedback" [value]="draftKeyword()" (input)="draftKeyword.set(query.value)"
+         [attr.aria-invalid]="current.kind === 'invalid' || current.kind === 'invalid-input' ? 'true' : null">
+  <p id="search-hint">Enter 2 to 80 characters and up to eight words, or choose a size or colour.</p>
   <div class="search-controls">
-    <input #query id="product-search-query" type="search" autocomplete="off" spellcheck="false" maxlength="320"
-           aria-describedby="search-hint search-feedback" (input)="abandon()"
-           [attr.aria-invalid]="current.kind === 'invalid' || current.kind === 'invalid-input' ? 'true' : null">
-    <button type="submit">Search</button>
+    <div>
+      <label for="product-search-family">Size family</label>
+      <select #family id="product-search-family" [value]="draftFamily()" (change)="changeFamily(family.value)">
+        <option value="">Select a family</option>
+        <option value="Apparel">Apparel</option>
+        <option value="Footwear">Footwear</option>
+        <option value="Accessories">Accessories</option>
+      </select>
+    </div>
+    <div>
+      <label for="product-search-size">Size</label>
+      <select #size id="product-search-size" [disabled]="draftFamily() === ''" [value]="draftSize()"
+              (change)="changeSize(size.value)">
+        <option value="">Any size</option>
+        @for (option of sizes(); track option) {
+          <option [value]="option">{{ sizeLabel(option) }}</option>
+        }
+      </select>
+    </div>
+    <div>
+      <label for="product-search-colour">Colour</label>
+      <select #colour id="product-search-colour" [value]="draftColour()"
+              (change)="draftColour.set(colour.value === 'BLACK' ? 'BLACK' : '')">
+        <option value="">Any colour</option>
+        <option value="BLACK">Black</option>
+      </select>
+    </div>
+    <div>
+      <label for="product-search-sort">Sort</label>
+      <select #sort id="product-search-sort" [value]="draftSort()"
+              (change)="draftSort.set(sort.value === 'name-asc' ? 'name-asc' : 'product-id-asc')">
+        <option value="product-id-asc">Product ID</option>
+        <option value="name-asc">Name A–Z</option>
+      </select>
+    </div>
+  </div>
+  <div class="search-actions">
+    <button type="submit">Apply</button>
     <button type="button" (click)="clear()">Clear</button>
   </div>
-  <p id="search-hint">Enter 2 to 80 characters and up to eight words.</p>
 </form>
 <section aria-labelledby="search-results-heading">
   <h2 #resultsHeading id="search-results-heading" tabindex="-1">Search results</h2>
+  @if (applied(); as criteria) {
+    <div class="applied-criteria">
+      <p>Sorted by {{ criteria.sort === 'name-asc' ? 'Name A–Z' : 'Product ID' }}.</p>
+      @if (criteria.size; as selectedSize) {
+        <button type="button" (click)="removeFilter('size')">
+          Remove size: {{ selectedSize.split(':')[0] }} {{ sizeLabel(selectedSize) }}
+        </button>
+      }
+      @if (criteria.colour) {
+        <button type="button" (click)="removeFilter('colour')">Remove colour: Black</button>
+      }
+    </div>
+  }
   <p role="status" aria-atomic="true">{{ status(current) }}</p>
   <p id="search-feedback" role="alert" aria-atomic="true">{{ feedback(current.kind) }}</p>
   @if (current.kind === 'page' && current.page.items.length > 0) {
@@ -27,6 +77,6 @@
   } @else if (current.kind === 'restart') {
     <button type="button" (click)="restart()">Restart Search</button>
   } @else if (current.kind === 'throttled' || current.kind === 'unavailable' || current.kind === 'error') {
-    <button type="button" (click)="restart()">Try Search again</button>
+    <button type="button" (click)="retry()">Try Search again</button>
   }
 </section>

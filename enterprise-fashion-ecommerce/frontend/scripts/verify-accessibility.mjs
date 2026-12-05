@@ -510,6 +510,7 @@ async function verifyIntegratedSearch() {
   const pushButton = async label => {
     const expression = "Array.from(document.querySelectorAll('main button')).find(button => button.textContent.trim() === "
       + JSON.stringify(label) + ")";
+    await waitFor(`!!${expression} && !${expression}.disabled`);
     await evaluate(expression + '.focus()');
     await key('Enter', 'Enter', 13);
   };
@@ -682,6 +683,269 @@ async function verifyIntegratedSearch() {
     assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
   }
   console.log('PASS E2E-07 automated: real Search at desktop, mobile and 320px reflow; human review remains open');
+  const legacyCursorVersion = Buffer.from(first.body.nextCursor, 'base64url')[0];
+  assert.equal(legacyCursorVersion, 1);
+
+  // Replace the governed keyword fixture population before checking filtering.
+  await signalDemo('prepare-search-filters', 'search-filters-ready');
+  const control = name => "document.querySelector('#product-search-" + name + "')";
+  const choose = async (name, value) => {
+    await evaluate(`(() => {
+      const select = ${control(name)};
+      select.value = ${JSON.stringify(value)};
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+  };
+  const draft = async value => {
+    await evaluate(field + '.focus(); ' + field + '.select()');
+    if (value === '') await key('Backspace', 'Backspace', 8);
+    else await command('Input.insertText', { text: value }, session);
+  };
+  const apply = async (criteria, code = 200, action = 'Apply') => {
+    const index = count();
+    await pushButton(action);
+    const response = await observe(index, code);
+    assert.deepEqual(Object.fromEntries(new URL(response.url).searchParams), { pageSize: '20', ...criteria });
+    return response;
+  };
+  const coat = index => 'filter-coat-' + String(index).padStart(2, '0');
+  const coats = Array.from({ length: 22 }, (_, index) => coat(index));
+  const ids = response => response.body.items.map(product => product.productId);
+
+  await pushButton('Clear');
+  assert.equal(await evaluate('document.activeElement.id'), 'product-search-query');
+  for (const name of ['family', 'size', 'colour', 'sort']) {
+    assert.ok(await evaluate(control(name) + '.labels[0].textContent.trim()'));
+  }
+  const beforeDraft = count();
+  await evaluate(control('family') + '.focus()');
+  await key('End', 'End', 35);
+  assert.equal(await evaluate(control('family') + '.value'), 'Accessories');
+  await choose('size', 'Accessories:ONE_SIZE');
+  assert.equal(await evaluate(control('size') + '.value'), 'Accessories:ONE_SIZE');
+  assert.equal(count(), beforeDraft);
+  const bag = await apply({ size: 'Accessories:ONE_SIZE' });
+  assert.deepEqual(ids(bag), ['filter-bag']);
+  await choose('family', 'Footwear');
+  assert.equal(await evaluate(control('size') + '.value'), '');
+  await choose('size', 'Footwear:UK:7.5');
+  assert.deepEqual(ids(await apply({ size: 'Footwear:UK:7.5' })), ['filter-boot']);
+  await choose('colour', 'BLACK');
+  assert.deepEqual(ids(await apply({ size: 'Footwear:UK:7.5', colour: 'BLACK' })), []);
+  await waitFor(status + ".includes('No products match the applied filters')");
+  await choose('family', 'Apparel');
+  await choose('size', 'Apparel:M');
+  await choose('colour', '');
+  const apparel = await apply({ size: 'Apparel:M' });
+  assert.deepEqual(ids(apparel), coats.slice(0, 20));
+  const apparelNext = await apply({ size: 'Apparel:M', cursor: apparel.body.nextCursor }, 200, 'Show next products');
+  assert.deepEqual(ids(apparelNext), [...coats.slice(20), 'filter-size-only']);
+  await choose('size', '');
+  await choose('colour', 'BLACK');
+  const colourOnly = await apply({ colour: 'BLACK' });
+  const colourIds = [...ids(colourOnly)];
+  let colourCursor = colourOnly.body.nextCursor;
+  for (let page = 0; colourCursor && page < 4; page++) {
+    const nextColour = await apply({ colour: 'BLACK', cursor: colourCursor }, 200, 'Show next products');
+    colourIds.push(...ids(nextColour));
+    colourCursor = nextColour.body.nextCursor;
+  }
+  assert.equal(colourCursor, null);
+  assert.deepEqual(colourIds, ['filter-bag', ...coats, 'filter-keyword-only', 'filter-size-only']);
+  console.log('PASS INT-02: real filter-only requests in all three Size namespaces, BLACK, non-applicability and empty results');
+
+  await draft('filterqa7np');
+  await choose('size', 'Apparel:M');
+  await choose('colour', '');
+  assert.deepEqual(ids(await apply({ q: 'filterqa7np', size: 'Apparel:M' })), coats.slice(0, 20));
+  await choose('size', '');
+  await choose('colour', 'BLACK');
+  const keywordColour = await apply({ q: 'filterqa7np', colour: 'BLACK' });
+  assert.deepEqual(ids(await apply({ q: 'filterqa7np', colour: 'BLACK', cursor: keywordColour.body.nextCursor },
+    200, 'Show next products')), [...coats.slice(20), 'filter-keyword-only']);
+  await draft('');
+  await choose('size', 'Apparel:M');
+  assert.deepEqual(ids(await apply({ size: 'Apparel:M', colour: 'BLACK' })), coats.slice(0, 20));
+  await draft('filterqa7np');
+  await choose('sort', 'name-asc');
+  const criteria = { q: 'filterqa7np', size: 'Apparel:M', colour: 'BLACK', sort: 'name-asc' };
+  const sorted = [coat(20), coat(21), ...coats.slice(0, 20).reverse()];
+  const sortedFirst = await apply(criteria);
+  assert.equal(Buffer.from(sortedFirst.body.nextCursor, 'base64url')[0], 2);
+  assert.deepEqual(ids(sortedFirst), sorted.slice(0, 20));
+  await waitFor("document.querySelector('main ul a')?.pathname === '/products/filter-coat-20'");
+  assert.deepEqual(await links(), sorted.slice(0, 20).map(id => '/products/' + id));
+  await draft('unapplied draft');
+  await choose('sort', 'product-id-asc');
+  const sortedNext = await apply({ ...criteria, cursor: sortedFirst.body.nextCursor }, 200, 'Show next products');
+  assert.deepEqual([...ids(sortedFirst), ...ids(sortedNext)], sorted);
+  assert.equal(sortedNext.body.nextCursor, null);
+  console.log('PASS INT-03/04: combined criteria, exclusion, normalized ties, exact Name A–Z paging and unchanged draft isolation');
+
+  await draft('filterqa7np');
+  await choose('sort', 'name-asc');
+  const beforeWithdrawal = await apply(criteria);
+  await draft('unapplied draft');
+  await choose('sort', 'product-id-asc');
+  await signalDemo('withdraw-filter-product', 'filter-product-withdrawn');
+  const stale = await apply({ ...criteria, cursor: beforeWithdrawal.body.nextCursor }, 409, 'Show next products');
+  assert.equal(stale.body.code, 'SEARCH_RESTART_REQUIRED');
+  await waitFor(feedback + ".includes('have changed')");
+  assert.deepEqual(await links(), []);
+  assert.equal(await evaluate('document.activeElement.id'), 'search-results-heading');
+  const restarted = await apply(criteria, 200, 'Restart Search');
+  assert.deepEqual(ids(restarted), sorted.filter(id => id !== coat(21)).slice(0, 20));
+  await evaluate("fetch('/api/v1/products/filter-coat-21', {cache:'no-store'}).then(r => r.status)")
+    .then(code => assert.equal(code, 404));
+  console.log('PASS INT-06: filtered cursor restart after governed withdrawal and independent detail concealment');
+
+  const withoutSize = { q: 'filterqa7np', colour: 'BLACK', sort: 'name-asc' };
+  await apply(withoutSize, 200, 'Remove size: Apparel M');
+  await apply({ q: 'filterqa7np', sort: 'name-asc' }, 200, 'Remove colour: Black');
+  await pushButton('Clear');
+  assert.equal(await evaluate('document.activeElement.id'), 'product-search-query');
+  await choose('colour', 'BLACK');
+  await apply({ colour: 'BLACK' });
+  const beforeRemoval = count();
+  await pushButton('Remove colour: Black');
+  assert.equal(count(), beforeRemoval);
+  assert.deepEqual(await links(), []);
+  console.log('PASS INT-05: draft/apply isolation, individual removal, no final-removal request, and clear focus');
+
+  for (const action of ['filter', 'sort', 'clear']) {
+    await unlink(join(state, 'search-held')).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    await pushButton('Clear');
+    await choose('family', 'Apparel');
+    await choose('size', 'Apparel:M');
+    await draft(action === 'sort' ? 'obsolete-sort' : 'obsolete-filter');
+    const prior = count();
+    await pushButton('Apply');
+    const trial = await waitState('search-held');
+    assert.equal(count(), prior + 1);
+    if (action === 'clear') {
+      await pushButton('Clear');
+    } else {
+      await draft('filterqa7np');
+      if (action === 'filter') await choose('size', 'Apparel:XS');
+      else await choose('sort', 'name-asc');
+      await apply({ q: 'filterqa7np', size: action === 'filter' ? 'Apparel:XS' : 'Apparel:M',
+        ...(action === 'sort' ? { sort: 'name-asc' } : {}) });
+      await waitFor(status + ".includes('" + (action === 'filter' ? 'No products match' : '20 products') + "')");
+    }
+    const beforeLate = [await links(), await evaluate(status), await evaluate('document.activeElement.id')];
+    await writeFile(join(state, 'release-search-' + trial), '');
+    await waitState('search-hold-finished-' + trial);
+    assert.deepEqual([await links(), await evaluate(status), await evaluate('document.activeElement.id')], beforeLate);
+  }
+
+  await pushButton('Clear');
+  await choose('family', 'Apparel');
+  await choose('size', 'Apparel:M');
+  for (const name of ['search-released', 'search-blocked', 'search-block-armed']) {
+    await unlink(join(state, name)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  }
+  await signalDemo('block-search', 'search-block-armed');
+  const busyIndex = count();
+  await pushButton('Apply');
+  // The second browser connection supplies the other real worker while the UI request is pending.
+  const secondWorker = evaluate("fetch('/api/v1/search/products?size=Apparel:M',"
+    + "{credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',headers:{'Cache-Control':'no-store'}}).then(r=>r.status)");
+  await waitState('search-blocked');
+  await observe(busyIndex, 503);
+  assert.equal(await secondWorker, 503);
+  await choose('size', 'Apparel:XS');
+  await apply({ size: 'Apparel:M' }, 429, 'Try Search again');
+  await signalDemo('release-search', 'search-released');
+  assert.match(await readFile(join(state, 'search-released'), 'utf8'), /cleanup confirmed/);
+  await apply({ size: 'Apparel:M' }, 200, 'Try Search again');
+  console.log('PASS INT-07: real filtered 503 and 429, applied retry, late filter/sort/clear suppression and permit cleanup');
+
+  const filterPrivacy = ['filterqa7np', 'Apparel:M', 'Footwear:UK:7.5', restarted.body.nextCursor];
+  for (const marker of filterPrivacy) {
+    verifyPrivate(browserDiagnostics.join(''), marker);
+    verifyPrivate(restarted.correlation, marker);
+    verifyPrivate(await evaluate('location.href'), marker);
+    verifyPrivate(await evaluate('history.state ? JSON.stringify(history.state) : ""'), marker);
+  }
+  assert.equal(await evaluate('localStorage.length + sessionStorage.length'), 0);
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+  console.log('PASS INT-10: labeled native controls, keyboard selection, focus, 320px layout and privacy markers');
+
+  // Activate the controlled Cart only after anonymous Search privacy assertions.
+  await command('Page.navigate', { url: base + '/cart' }, session);
+  await ready('Cart');
+  await waitFor("!!document.querySelector('#cart-access')");
+  await evaluate(`(() => {
+    const input = document.querySelector('#cart-access');
+    input.value = ${JSON.stringify(process.env.COMMERCIAL_CART_SECRET)};
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await pushButton('Open controlled Cart');
+  await waitFor("document.querySelector('main')?.textContent.includes('Your Cart is empty.')");
+  await command('Page.navigate', { url: base + '/search' }, session);
+  await ready('Search products');
+  await draft('filterqa7np');
+  await choose('family', 'Apparel');
+  await choose('size', 'Apparel:M');
+  await choose('colour', 'BLACK');
+  await choose('sort', 'name-asc');
+  const handoff = await apply(criteria);
+  assert.equal(ids(handoff)[0], coat(20));
+  await waitFor("document.querySelector('main ul a')?.pathname === '/products/filter-coat-20'");
+  await evaluate("document.querySelector('main ul a').focus()");
+  await key('Enter', 'Enter', 13);
+  await ready('Alpha Coat');
+  await waitFor("!!document.querySelector('#product-variant option[value=filter-coat-20-m]')");
+  await evaluate(`(() => {
+    const control = document.querySelector('#product-variant');
+    control.value = 'filter-coat-20-m';
+    control.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitFor("document.querySelector('main')?.textContent.includes('125,50')"
+    + " && document.querySelector('main')?.textContent.includes('In stock')");
+  await pushButton('Add to Cart');
+  await waitFor("document.querySelector('main')?.textContent.includes('Cart change confirmed.')");
+  await command('Page.navigate', { url: base + '/cart' }, session);
+  await ready('Cart');
+  await waitFor("document.querySelector('main li')?.textContent.includes('Alpha Coat')"
+    + " && document.querySelector('main li')?.textContent.includes('Saved intended quantity: 1')"
+    + " && document.querySelector('main li')?.textContent.includes('125,50')");
+  assert.ok(await evaluate("document.querySelector('main li').textContent.includes("
+    + "'Product filter-coat-20 · Variant filter-coat-20-m')"));
+  console.log('PASS INT-08: ordinary filtered result link, exact current Variant, authoritative price and Stock, and Cart quantity');
+
+  await pushButton('Remove');
+  await waitFor("document.querySelector('main')?.textContent.includes('Your Cart is empty.')");
+  await command('Page.navigate', { url: base + '/search' }, session);
+  await ready('Search products');
+  await draft('filterqa7np');
+  await choose('family', 'Apparel');
+  await choose('size', 'Apparel:M');
+  await choose('colour', 'BLACK');
+  await choose('sort', 'name-asc');
+  assert.equal(ids(await apply(criteria))[0], coat(20));
+  await waitFor("document.querySelector('main ul a')?.pathname === '/products/filter-coat-20'");
+  await evaluate("document.querySelector('main ul a').focus()");
+  await key('Enter', 'Enter', 13);
+  await ready('Alpha Coat');
+  await waitFor("!!document.querySelector('#product-variant option[value=filter-coat-20-m]')");
+  await evaluate(`(() => {
+    const control = document.querySelector('#product-variant');
+    control.value = 'filter-coat-20-m';
+    control.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitFor("document.querySelector('#product-variant')?.value === 'filter-coat-20-m'"
+    + " && document.querySelector('main')?.textContent.includes('125,50')"
+    + " && document.querySelector('main')?.textContent.includes('In stock')");
+  await signalDemo('withdraw-cart-product', 'cart-product-withdrawn');
+  await pushButton('Add to Cart');
+  await waitFor("document.querySelector('main')?.textContent.includes('The selected item is no longer eligible.')");
+  await command('Page.navigate', { url: base + '/cart' }, session);
+  await ready('Cart');
+  await waitFor("document.querySelector('main')?.textContent.includes('Your Cart is empty.')");
+  console.log('PASS FILTER-D-F06: governed withdrawal after detail selection denies the stale Cart addition');
+
+
 }
 
 try {
