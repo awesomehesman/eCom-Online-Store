@@ -17,46 +17,72 @@ public final class SearchStorefrontProducts {
 
     private static final Comparator<Match> ORDER = (a, b) -> Arrays.compareUnsigned(
             a.productId().getBytes(StandardCharsets.UTF_8), b.productId().getBytes(StandardCharsets.UTF_8));
-    private final SearchableProductSource source;
     private final SearchQueryNormalizer normalizer = new SearchQueryNormalizer();
+    private final SearchableProductSource source;
     private final SearchCursorCodec cursors = new SearchCursorCodec();
 
     public SearchStorefrontProducts(SearchableProductSource source) { this.source = source; }
 
     public Result search(String query, int pageSize, String cursor, long deadlineNanos) {
+        return search(query, null, null, null, pageSize, cursor, deadlineNanos);
+    }
+
+    public Result search(String query, String size, String colour, String sort,
+            int pageSize, String cursor, long deadlineNanos) {
         List<String> terms;
         SearchCursorCodec.Cursor continuation;
         if (pageSize < 1 || pageSize > 50) return Failure.INVALID;
+        boolean filtered = size != null || colour != null;
+        String effectiveSort = sort == null ? "product-id-asc" : sort;
+        if ((!effectiveSort.equals("product-id-asc") && !effectiveSort.equals("name-asc"))
+                || (query == null && !filtered) || (colour != null && !colour.equals("BLACK"))
+                || (size != null && !size.matches(
+                        "Apparel:(XS|S|M|L|XL|XXL|XXXL)|Footwear:UK:([3-9](\\.5)?|1[0-2](\\.5)?|13)|Accessories:ONE_SIZE"))) {
+            return Failure.INVALID;
+        }
+        int version = filtered || effectiveSort.equals("name-asc") ? 2 : 1;
         try {
-            terms = normalizer.terms(query);
+            terms = query == null ? List.of() : normalizer.terms(query);
             continuation = cursors.decode(cursor);
         } catch (IllegalArgumentException invalid) {
             return Failure.INVALID;
         }
         try {
             if (expired(deadlineNanos)) return Failure.UNAVAILABLE;
-            var observed = source.read(deadlineNanos);
+            var observed = source.read(deadlineNanos, filtered);
             if (observed.isEmpty() || expired(deadlineNanos)) return Failure.UNAVAILABLE;
             var matches = new java.util.ArrayList<Match>();
+            boolean sortByName = effectiveSort.equals("name-asc");
+            var nameKeys = new java.util.HashMap<String, byte[]>();
             for (var item : observed.get()) {
                 if (expired(deadlineNanos)) return Failure.UNAVAILABLE;
+                if (filtered && item.variants().stream().noneMatch(variant ->
+                        (size == null || variant.sizeApplicable() && size.equals(sizeToken(variant)))
+                        && (colour == null || variant.colourApplicable() && colour.equals(variant.colour())))) {
+                    continue;
+                }
                 String name = normalizer.normalize(item.name());
                 String description = normalizer.normalize(item.description());
                 if (terms.stream().allMatch(term -> name.contains(term) || description.contains(term))) {
                     matches.add(new Match(item.productId(), item.name()));
+                    if (sortByName) nameKeys.put(item.productId(), name.getBytes(StandardCharsets.UTF_8));
                 }
             }
-            matches.sort(ORDER);
-            byte[] marker = cursors.marker(terms, pageSize, matches);
+            matches.sort(sortByName
+                    ? Comparator.comparing((Match match) -> nameKeys.get(match.productId()),
+                            Arrays::compareUnsigned).thenComparing(ORDER)
+                    : ORDER);
+            byte[] marker = version == 1 ? cursors.marker(terms, pageSize, matches)
+                    : cursors.filteredMarker(terms, size, colour, effectiveSort, pageSize, matches);
             int start = 0;
             if (continuation != null) {
-                if (!MessageDigest.isEqual(marker, continuation.marker())) return Failure.RESTART;
+                if (continuation.version() != version || !MessageDigest.isEqual(marker, continuation.marker())) return Failure.RESTART;
                 while (start < matches.size() && !matches.get(start).productId().equals(continuation.anchor())) start++;
                 if (start == matches.size()) return Failure.RESTART;
                 start++;
             }
             int end = Math.min(start + pageSize, matches.size());
-            String next = end < matches.size() ? cursors.encode(matches.get(end - 1).productId(), marker) : null;
+            String next = end < matches.size() ? cursors.encode(version, matches.get(end - 1).productId(), marker) : null;
             return expired(deadlineNanos) ? Failure.UNAVAILABLE : new Page(List.copyOf(matches.subList(start, end)),
                     pageSize, next, "PRODUCT", "COMPLETE", "REVALIDATED_FOR_RESPONSE");
         } catch (SearchableProductSource.CleanupUnconfirmed uncertain) {
@@ -64,6 +90,10 @@ public final class SearchStorefrontProducts {
         } catch (RuntimeException unexpected) {
             return Failure.ERROR;
         }
+    }
+
+    private static String sizeToken(SearchableProductSource.VariantAttributes variant) {
+        return variant.family() + (variant.family().equals("Footwear") ? ":UK:" : ":") + variant.size();
     }
 
     private boolean expired(long deadlineNanos) {

@@ -139,20 +139,32 @@ public class PostgresProductPersistenceAdapter implements ProductPersistencePort
 
     @Override
     public List<Product> loadAll(List<ProductId> ids) {
+        return loadBatch(ids, false).orElseThrow();
+    }
+
+    @Override
+    public Optional<List<Product>> loadAllForFilteredSearch(List<ProductId> ids) {
+        return loadBatch(ids, true);
+    }
+
+    private Optional<List<Product>> loadBatch(List<ProductId> ids, boolean filtered) {
         Objects.requireNonNull(ids);
         ids = List.copyOf(ids);
         if (ids.size() > 100 || new java.util.HashSet<>(ids).size() != ids.size()) {
             throw new IllegalArgumentException("Invalid Product batch");
         }
         requireTransaction(true);
-        if (ids.isEmpty()) { return List.of(); }
+        if (ids.isEmpty()) { return Optional.of(List.of()); }
         var keys = ids.stream().map(ProductId::value).toList();
         var parents = new java.util.HashMap<String, ProductRow>();
         for (ProductRow row : aggregates.findAll(Query.query(Criteria.where("product_id").in(keys)), ProductRow.class)) {
             parents.put(row.productId(), row);
         }
         var variants = new java.util.HashMap<String, List<ProductVariantRow>>();
-        for (ProductVariantRow row : aggregates.findAll(Query.query(Criteria.where("product_id").in(keys)), ProductVariantRow.class)) {
+        Iterable<ProductVariantRow> variantRows = filtered ? boundedSearchVariants(keys)
+                : aggregates.findAll(Query.query(Criteria.where("product_id").in(keys)), ProductVariantRow.class);
+        for (ProductVariantRow row : variantRows) {
+            if (filtered && (row.variantId() == null || row.family() == null)) return Optional.empty();
             variants.computeIfAbsent(row.productId(), key -> new ArrayList<>()).add(row);
         }
         var media = new java.util.HashMap<String, List<ProductMediaRow>>();
@@ -167,7 +179,29 @@ public class PostgresProductPersistenceAdapter implements ProductPersistencePort
                 result.add(restoreProduct(id, row, variants.getOrDefault(id.value(), List.of()), media.getOrDefault(id.value(), List.of())));
             }
         }
-        return List.copyOf(result);
+        return Optional.of(List.copyOf(result));
+    }
+
+    private List<ProductVariantRow> boundedSearchVariants(List<String> keys) {
+        // Fetch at most 22 per owner. The sentinel carries no Variant facts and is never hydrated.
+        return jdbc.sql("""
+                SELECT c.product_id, CASE WHEN v.position <= 21 THEN v.variant_id END AS variant_id,
+                       CASE WHEN v.position <= 21 THEN v.family END AS family,
+                       CASE WHEN v.position <= 21 THEN v.attribute_standard_version END AS attribute_standard_version,
+                       CASE WHEN v.position <= 21 THEN v.size_applicable END AS size_applicable,
+                       CASE WHEN v.position <= 21 THEN v.colour_applicable END AS colour_applicable,
+                       CASE WHEN v.position <= 21 THEN v.size_code END AS size_code,
+                       CASE WHEN v.position <= 21 THEN v.colour_code END AS colour_code,
+                       NULL::text AS fit, NULL::text AS material
+                FROM product.product c
+                CROSS JOIN LATERAL (
+                    SELECT variant_id, family, attribute_standard_version, size_applicable, colour_applicable,
+                           size_code, colour_code, row_number() OVER () AS position
+                    FROM product.product_variant WHERE product_id = c.product_id
+                    LIMIT 22
+                ) v
+                WHERE c.product_id IN (:ids)
+                """).param("ids", keys).query(ProductVariantRow.class).list();
     }
 
     /** Same strict reconstruction for individual reads and bounded batches; no partial results. */

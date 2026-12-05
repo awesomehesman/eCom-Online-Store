@@ -144,7 +144,7 @@ class SearchRequestTelemetryTest {
                         org.mockito.ArgumentMatchers.anyLong());
         var controller = new StorefrontSearchController(
                 new com.enterprise.fashion.ecommerce.search.application.SearchStorefrontProducts(
-                        deadline -> java.util.Optional.of(java.util.List.of())),
+                        (deadline, includeVariants) -> java.util.Optional.of(java.util.List.of())),
                 new com.fasterxml.jackson.databind.ObjectMapper(), telemetry);
         var request = new org.springframework.mock.web.MockHttpServletRequest("GET", StorefrontSearchController.PATH);
         request.setQueryString("q=synthetic");

@@ -242,6 +242,12 @@ public final class ProductPublicationOperations {
      */
     public Optional<List<ReadSearchableProducts.ProductDescription>> readSearchableProducts(
             BooleanSupplier configureBudget, BooleanSupplier withinBudget, Predicate<List<ProductId>> descriptionsFit) {
+        return readSearchableProducts(configureBudget, withinBudget, descriptionsFit, false);
+    }
+
+    public Optional<List<ReadSearchableProducts.ProductDescription>> readSearchableProducts(
+            BooleanSupplier configureBudget, BooleanSupplier withinBudget, Predicate<List<ProductId>> descriptionsFit,
+            boolean includeVariants) {
         requireOwnTransaction();
         try {
             return Objects.requireNonNull(transactions.execute(status -> {
@@ -263,7 +269,10 @@ public final class ProductPublicationOperations {
                 if (!withinBudget.getAsBoolean() || !descriptionsFit.test(List.copyOf(candidates))) {
                     return Optional.empty();
                 }
-                var aggregates = products.loadAll(candidates);
+                var batch = includeVariants ? products.loadAllForFilteredSearch(candidates)
+                        : Optional.of(products.loadAll(candidates));
+                if (batch.isEmpty()) return Optional.empty();
+                var aggregates = batch.orElseThrow();
                 if (!aggregates.stream().map(Product::id).toList().equals(candidates)) return Optional.empty();
                 var visible = new ArrayList<ReadSearchableProducts.ProductDescription>();
                 for (Product candidate : aggregates) {
@@ -273,9 +282,16 @@ public final class ProductPublicationOperations {
                             + content.description().codePointCount(0, content.description().length()) > 10_000) {
                         return Optional.empty();
                     }
-                    switch (visibility(candidate).outcome()) {
+                    switch (visibility(candidate, includeVariants).outcome()) {
                         case VISIBLE -> visible.add(new ReadSearchableProducts.ProductDescription(
-                                candidate.id().value(), content.name(), content.description()));
+                                candidate.id().value(), content.name(), content.description(),
+                                includeVariants ? candidate.variants().stream().map(variant -> {
+                                    var config = variant.configuration();
+                                    return new ReadSearchableProducts.VariantAttributes(config.family().value(),
+                                            config.size() == null ? null : config.size().code(),
+                                            config.colour() == null ? null : config.colour().code(),
+                                            config.sizeApplicable(), config.colourApplicable());
+                                }).toList() : List.of()));
                         case NOT_FOUND, NOT_VISIBLE -> { }
                         case EVIDENCE_UNCONFIRMED, AUTHORITY_UNAVAILABLE -> { return Optional.empty(); }
                         case ERROR -> throw new IllegalStateException("Product visibility failed");
@@ -293,11 +309,17 @@ public final class ProductPublicationOperations {
     }
 
     private Visibility visibility(Product expected) {
+        return visibility(expected, false);
+    }
+
+    private Visibility visibility(Product expected, boolean reuseSnapshot) {
         PublicationState state = store.lock(expected.id()).orElse(null);
         if (state == null) return new Visibility(ProductVisibilityReadiness.NOT_FOUND);
         long generation = state.generation();
         long epoch = state.acceptanceEpoch();
-        Product product = products.load(expected.id()).orElseThrow();
+        // In the filtered repeatable-read path the parent lock rejects concurrent revisions.
+        // Reuse the bounded aggregate from that same snapshot rather than reload Variants.
+        Product product = reuseSnapshot ? expected : products.load(expected.id()).orElseThrow();
         if (product.lifecycle() != ProductLifecycle.PUBLISHED) {
             return new Visibility(ProductVisibilityReadiness.NOT_VISIBLE);
         }

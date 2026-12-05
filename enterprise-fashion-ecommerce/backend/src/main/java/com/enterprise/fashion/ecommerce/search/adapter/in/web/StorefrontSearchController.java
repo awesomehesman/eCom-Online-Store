@@ -19,6 +19,7 @@ import org.springframework.web.servlet.function.ServerResponse;
 /** Registered explicitly by isolated runtime composition. */
 public final class StorefrontSearchController {
     public static final String PATH = "/api/v1/search/products";
+    private static final java.util.Set<String> PARAMETERS = java.util.Set.of("q", "size", "colour", "sort", "pageSize", "cursor");
     private final SearchStorefrontProducts search;
     private final ObjectMapper json;
     private final SearchAdmissionControl admission = new SearchAdmissionControl();
@@ -80,7 +81,8 @@ public final class StorefrontSearchController {
         } catch (IllegalArgumentException | CharacterCodingException invalid) {
             return invalid(correlation);
         }
-        return switch (search.search(parameters.get("q"), pageSize, parameters.get("cursor"), deadline)) {
+        return switch (search.search(parameters.get("q"), parameters.get("size"), parameters.get("colour"),
+                parameters.get("sort"), pageSize, parameters.get("cursor"), deadline)) {
             case SearchStorefrontProducts.Page page -> page(page, deadline, correlation);
             case SearchStorefrontProducts.Failure failure -> switch (failure) {
                 case INVALID -> invalid(correlation);
@@ -108,7 +110,7 @@ public final class StorefrontSearchController {
             int separator = pair.indexOf('=');
             if (separator < 1) throw new IllegalArgumentException("Invalid Search parameter");
             String key = decode(pair.substring(0, separator));
-            if (!key.equals("q") && !key.equals("pageSize") && !key.equals("cursor")) {
+            if (!PARAMETERS.contains(key)) {
                 throw new IllegalArgumentException("Unsupported Search parameter");
             }
             if (result.putIfAbsent(key, decode(pair.substring(separator + 1))) != null) {

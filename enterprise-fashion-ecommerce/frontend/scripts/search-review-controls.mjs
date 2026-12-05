@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 async function main() {
   const [directory, action, ...extra] = process.argv.slice(2);
-  const actions = ['chrome', 'withdraw', 'block', 'release', 'status', 'hold-release', 'privacy'];
+  const actions = ['chrome', 'withdraw', 'prepare-filters', 'withdraw-filter', 'block', 'release', 'status', 'hold-release', 'privacy'];
   if (!directory || extra.length || !actions.includes(action)) {
     throw new Error('Usage: node scripts/search-review-controls.mjs "$SEARCH_STATE" ' + actions.join('|'));
   }
@@ -56,6 +56,18 @@ async function main() {
         await perform('withdraw-search-first', 'search-first-withdrawn');
       }
       console.log('Governed withdrawal confirmed. Restart the fixture to restore the original Product set.');
+      break;
+    case 'prepare-filters':
+      if (await read('search-filters-ready') === null) {
+        await perform('prepare-search-filters', 'search-filters-ready');
+      }
+      console.log('Filtering fixtures are ready. Restart the fixture to restore the keyword population.');
+      break;
+    case 'withdraw-filter':
+      if (await read('filter-product-withdrawn') === null) {
+        await perform('withdraw-filter-product', 'filter-product-withdrawn');
+      }
+      console.log('Governed withdrawal of filter-coat-21 confirmed.');
       break;
     case 'privacy':
       await rm(path('search-privacy-verified'), { force: true });

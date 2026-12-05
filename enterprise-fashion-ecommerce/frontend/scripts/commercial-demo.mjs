@@ -175,6 +175,7 @@ try {
   if (!backendPort) throw stopped;
   console.log(`Storefront: ${url}\nBackend: http://127.0.0.1:${backendPort}\nChrome SPKI: ${pin}`);
   if (interactive) {
+    await writeFile(join(state, 'cart-access'), cartSecret, { mode: 0o600 });
     await writeFile(join(state, 'review.json'), JSON.stringify({ url, pin }), { mode: 0o600 });
     const quotedState = "'" + state.replaceAll("'", "'\\''") + "'";
     console.log(`Private controls: ${state}\nexport SEARCH_STATE=${quotedState}`);

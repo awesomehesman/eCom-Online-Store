@@ -261,6 +261,7 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
         assertThat(POSTGRESQL.getContainerInfo().getNetworkSettings().getPorts().getBindings()
                 .get(new ExposedPort(5432))).isNotEmpty()
                 .allSatisfy(binding -> assertThat(binding.getHostIp()).isEqualTo("127.0.0.1"));
+        var legacyPublications = new java.util.LinkedHashMap<Product, UUID>();
         Product first = null;
         UUID firstAcceptance = null;
         for (int index = 0; index < 22; index++) {
@@ -271,14 +272,21 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
             var publication = command(product);
             authority.grant(publication, Action.PUBLISH, acceptance.operation());
             assertThat(operations.publish(publication, acceptance.operation())).isEqualTo(Mutation.COMMITTED);
+            legacyPublications.put(product, acceptance.operation());
             if (index == 0) {
                 first = product;
                 firstAcceptance = acceptance.operation();
             }
         }
         demoProduct(state, port, "search-fixture-draft", "Café draft", false, "searchqa7np %+ woven obsolete-replace obsolete-clear obsolete-leave");
-        publish(demoProduct(state, port, "search-fixture-nonmatch", "Café without literal punctuation", false,
-                "searchqa7np woven"));
+        var nonmatch = demoProduct(state, port, "search-fixture-nonmatch", "Café without literal punctuation", false,
+                "searchqa7np woven");
+        var accepted = accept(nonmatch);
+        var publication = command(nonmatch);
+        authority.grant(publication, Action.PUBLISH, accepted.operation());
+        assertThat(operations.publish(publication, accepted.operation())).isEqualTo(Mutation.COMMITTED);
+        legacyPublications.put(nonmatch, accepted.operation());
+        SearchFilterFixture filterFixture = null;
 
         Files.writeString(state.resolve("backend.tmp"), Integer.toString(backendPort));
         Files.move(state.resolve("backend.tmp"), state.resolve("backend-port"), StandardCopyOption.ATOMIC_MOVE);
@@ -298,6 +306,29 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
                     authority.grant(withdrawal, Action.WITHDRAW, firstAcceptance);
                     assertThat(operations.withdraw(withdrawal, firstAcceptance)).isEqualTo(Mutation.COMMITTED);
                     Files.writeString(state.resolve("search-first-withdrawn"), "");
+                }
+                if (Files.deleteIfExists(state.resolve("prepare-search-filters")) && filterFixture == null) {
+                    legacyPublications.forEach((product, acceptance) -> {
+                        var unpublish = command(product);
+                        authority.grant(unpublish, Action.UNPUBLISH, acceptance);
+                        assertThat(operations.unpublish(unpublish, acceptance)).isEqualTo(Mutation.COMMITTED);
+                    });
+                    filterFixture = prepareSearchFilters(state, port);
+                    Files.writeString(state.resolve("search-filters-ready"), "");
+                }
+                if (Files.deleteIfExists(state.resolve("withdraw-cart-product")) && filterFixture != null && !interactive) {
+                    var target = filterFixture.cartTarget();
+                    var withdrawal = command(target.product());
+                    authority.grant(withdrawal, Action.WITHDRAW, target.acceptance());
+                    assertThat(operations.withdraw(withdrawal, target.acceptance())).isEqualTo(Mutation.COMMITTED);
+                    Files.writeString(state.resolve("cart-product-withdrawn"), "");
+                }
+                if (Files.deleteIfExists(state.resolve("withdraw-filter-product")) && filterFixture != null) {
+                    var target = filterFixture.cursorTarget();
+                    var withdrawal = command(target.product());
+                    authority.grant(withdrawal, Action.WITHDRAW, target.acceptance());
+                    assertThat(operations.withdraw(withdrawal, target.acceptance())).isEqualTo(Mutation.COMMITTED);
+                    Files.writeString(state.resolve("filter-product-withdrawn"), "");
                 }
                 if (Files.deleteIfExists(state.resolve("block-search"))) {
                     if (interactive && exercise != null) continue;
@@ -378,6 +409,47 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
         if (!interactive) assertThat(privacyVerified).as("Integrated browser privacy checkpoint").isTrue();
     }
 
+    private record SearchPublication(Product product, UUID acceptance) {}
+
+    private record SearchFilterFixture(SearchPublication cursorTarget, SearchPublication cartTarget) {}
+
+    private SearchFilterFixture prepareSearchFilters(Path state, String port) throws Exception {
+        SearchPublication withdrawal = null;
+        SearchPublication cartTarget = null;
+        for (int index = 0; index < 22; index++) {
+            String id = "filter-coat-%02d".formatted(index);
+            String name = switch (index) {
+                case 20 -> "Alpha Coat";
+                case 21 -> "ALPHA  COAT";
+                default -> "Zulu Coat %02d".formatted(21 - index);
+            };
+            var coat = demoProduct(state, port, id, name, true, "filterqa7np obsolete-filter obsolete-sort");
+            var accepted = accept(coat);
+            var publication = command(coat);
+            authority.grant(publication, Action.PUBLISH, accepted.operation());
+            assertThat(operations.publish(publication, accepted.operation())).isEqualTo(Mutation.COMMITTED);
+            if (index == 20) {
+                var medium = new ProductVariantId(id + "-m");
+                commercial.price(coat.id(), medium, BasePriceAuthorizationPort.Action.INITIALIZE, null, "125.50");
+                commercial.stock(coat.id(), medium);
+                cartTarget = new SearchPublication(coat, accepted.operation());
+            }
+            if (index == 21) {
+                withdrawal = new SearchPublication(coat, accepted.operation());
+            }
+        }
+        publish(demoProduct(state, port, "filter-size-only", "Yarrow Coat", true, "wear fixture"));
+        publish(demoProduct(state, port, "filter-keyword-only", "Filter Scarf", false, "filterqa7np"));
+        demoProduct(state, port, "filter-hidden", "Hidden Coat", true, "filterqa7np");
+        publish(demoProduct(state, port, "filter-boot", "Canvas Boot", false, "footwear fixture",
+                ProductSize.footwear("UK", new BigDecimal("7.5")), false));
+        publish(demoProduct(state, port, "filter-bag", "Canvas Bag", false, "accessory fixture",
+                ProductSize.oneSize(), true));
+
+        return new SearchFilterFixture(java.util.Objects.requireNonNull(withdrawal),
+                java.util.Objects.requireNonNull(cartTarget));
+    }
+
     private Product demoProduct(Path state, String port, String identifier, String name, boolean coat) throws Exception {
         return demoProduct(state, port, identifier, name, coat,
                 coat ? "A tailored coat for cool weather." : "A softly woven scarf for layering.");
@@ -385,15 +457,22 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
 
     private Product demoProduct(Path state, String port, String identifier, String name, boolean coat,
             String description) throws Exception {
+        return demoProduct(state, port, identifier, name, coat, description,
+                coat ? ProductSize.apparel("M") : null, true);
+    }
+
+    private Product demoProduct(Path state, String port, String identifier, String name, boolean coat,
+            String description, ProductSize size, boolean colourApplicable) throws Exception {
+        ProductFamily family = size == null ? ProductFamily.APPAREL : size.family();
         var id = new ProductId(identifier);
-        var draft = new Product(id, ProductFamily.APPAREL, ProductAttributeStandard.INITIAL, coat, true);
+        var draft = new Product(id, family, ProductAttributeStandard.INITIAL, size != null, colourApplicable);
         products.create(draft);
         var first = new ProductVariantId(identifier + (coat ? "-m" : "-one"));
         var second = new ProductVariantId(identifier + "-l");
         var variants = new java.util.ArrayList<ProductVariant>();
-        variants.add(new ProductVariant(first, id, new VariantConfiguration(ProductFamily.APPAREL,
-                ProductAttributeStandard.INITIAL, coat, true, coat ? ProductSize.apparel("M") : null,
-                new ProductColour("BLACK")), null, null));
+        variants.add(new ProductVariant(first, id, new VariantConfiguration(family,
+                ProductAttributeStandard.INITIAL, size != null, colourApplicable, size,
+                colourApplicable ? new ProductColour("BLACK") : null), null, null));
         if (coat) variants.add(new ProductVariant(second, id, new VariantConfiguration(ProductFamily.APPAREL,
                 ProductAttributeStandard.INITIAL, true, true, ProductSize.apparel("L"), new ProductColour("BLACK")), null, null));
 
@@ -2936,6 +3015,7 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
     static final class SearchCleanupFixture {
         final SearchRequestTelemetry telemetry = new SearchRequestTelemetry();
         final AtomicReference<PostgresSearchableProductRead> override = new AtomicReference<>();
+        private final AtomicReference<StorefrontSearchController> workload = new AtomicReference<>();
         private final PostgresSearchableProductRead normal;
         private final java.util.function.Function<SearchCleanupExercise, PostgresSearchableProductRead> instrument;
 
@@ -2950,12 +3030,26 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
             assertThat(override.compareAndSet(null, instrument.apply(exercise))).isTrue();
         }
 
+        void installWorkload(PostgresSearchableProductRead probe, ObjectMapper json) {
+            // Resource-exhaustion probes can permanently quarantine a permit on their controller.
+            var endpoint = new StorefrontSearchController(
+                    new SearchStorefrontProducts(new ProductSearchSourceAdapter(probe)), json);
+            assertThat(workload.compareAndSet(null, endpoint)).isTrue();
+        }
+
+        void removeWorkload() {
+            workload.set(null);
+        }
+
         RouterFunction<ServerResponse> routes(ObjectMapper json) {
-            var endpoint = new StorefrontSearchController(new SearchStorefrontProducts(deadline -> {
+            var endpoint = new StorefrontSearchController(new SearchStorefrontProducts((deadline, includeVariants) -> {
                 var read = override.get();
-                return new ProductSearchSourceAdapter(read == null ? normal : read).read(deadline);
+                return new ProductSearchSourceAdapter(read == null ? normal : read).read(deadline, includeVariants);
             }), json, telemetry);
-            return RouterFunctions.route().GET(StorefrontSearchController.PATH, endpoint::get).build();
+            return RouterFunctions.route().GET(StorefrontSearchController.PATH, request -> {
+                var isolatedWorkload = workload.get();
+                return (isolatedWorkload == null ? endpoint : isolatedWorkload).get(request);
+            }).build();
         }
 
         private PostgresSearchableProductRead instrumented(ProductPersistencePort products, JdbcClient jdbc,
