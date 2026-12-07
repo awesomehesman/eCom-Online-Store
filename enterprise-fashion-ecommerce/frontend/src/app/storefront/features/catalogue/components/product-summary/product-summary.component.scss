@@ -1,1 +1,5 @@
 :host { display: block; min-inline-size: 0; overflow-wrap: anywhere; }
+article { display: flex; flex-direction: column; gap: 0.45rem; }
+article app-product-summary-image { order: -1; }
+h3 { margin: 0.35rem 0 0; font-size: var(--store-heading-3); }
+p { margin: 0; color: var(--store-muted); }

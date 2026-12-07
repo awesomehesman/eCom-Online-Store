@@ -1,6 +1,6 @@
 <h1>Search products</h1>
 @let current = state();
-<form (submit)="submit($event)" aria-label="Product search" novalidate>
+<form class="store-panel" (submit)="submit($event)" aria-label="Product search" novalidate>
   <label for="product-search-query">Search term</label>
   <input #query id="product-search-query" type="search" autocomplete="off" spellcheck="false" maxlength="320"
          aria-describedby="search-hint search-feedback" [value]="draftKeyword()" (input)="draftKeyword.set(query.value)"
@@ -61,7 +61,7 @@
   </div>
   <p id="price-hint">Enter prices as digits with an optional decimal point. Both fields are optional.</p>
   <p id="price-feedback" role="alert" aria-atomic="true">{{ priceErrorMessage() }}</p>
-  <div class="search-actions">
+  <div class="search-actions store-actions">
     <button type="submit">Apply Filters</button>
     <button type="button" (click)="clear()">Reset All</button>
   </div>

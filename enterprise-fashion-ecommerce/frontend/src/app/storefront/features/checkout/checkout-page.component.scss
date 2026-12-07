@@ -1,3 +1,8 @@
 :host { display: block; }
-button { margin: .25rem; max-inline-size: 100%; }
-li { margin-block: .5rem; overflow-wrap: anywhere; }
+:host > button {
+  margin-block: var(--store-space-compact);
+  margin-inline-end: var(--store-space-compact);
+}
+li { margin-block: var(--store-space-compact); overflow-wrap: anywhere; }
+.purchase-panel { margin-block-start: var(--store-space); }
+.purchase-panel h2 { margin-block-start: 0; }

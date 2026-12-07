@@ -1,16 +1,13 @@
 :host { display: block; min-inline-size: 0; }
-.search-controls, .search-actions, .applied-criteria, .price-controls { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.search-controls, .applied-criteria, .price-controls { display: flex; flex-wrap: wrap; gap: var(--store-space-compact); }
 .search-controls > div, .price-controls > div { flex: 1 1 9rem; min-inline-size: 0; }
-.search-controls label, .price-controls label { display: block; }
-input, select, button { font: inherit; min-block-size: 2.75rem; max-inline-size: 100%; }
+.search-controls label, .price-controls label, label[for="product-search-query"] { display: block; }
 input, select { inline-size: 100%; }
-input[type="text"] { padding-inline: 0.5rem; }
-.price-controls { margin-block-start: 0.5rem; }
-.search-actions { margin-block-start: 0.75rem; }
+.price-controls { margin-block-start: var(--store-space-compact); }
+.search-actions, .applied-criteria { margin-block-start: var(--store-space); }
 .applied-criteria { align-items: center; }
-.applied-criteria p { margin: 0; }
-ul { padding-inline-start: 1.5rem; }
-li + li { margin-block-start: 0.5rem; }
-h2:focus, :is(input, select, button, a):focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
-input[aria-invalid="true"] { border-color: #c00; border-width: 2px; }
-#price-feedback:not(:empty) { color: #c00; font-weight: 500; }
+.applied-criteria p { margin: 0; color: var(--store-muted); }
+ul { padding-inline-start: 1.5em; }
+li + li { margin-block-start: var(--store-space-compact); }
+input[aria-invalid="true"] { border-width: 2px; }
+#price-feedback:not(:empty) { color: var(--store-error); font-weight: 500; }

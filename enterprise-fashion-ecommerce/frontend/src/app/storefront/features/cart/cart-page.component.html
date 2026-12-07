@@ -5,7 +5,7 @@
   {{ cart.message() || (cart.status() === 'loading' ? 'Loading Cart…' : '') }}
 </p>
 @if (cart.status() === 'concealed') {
-  <form (submit)="connect($event)">
+  <form class="store-panel cart-access" (submit)="connect($event)">
     <label for="cart-access">Controlled Cart access code</label>
     <input id="cart-access" type="password" maxlength="64" minlength="64" required autocomplete="off"
       [value]="access()" (input)="access.set($any($event.target).value)">
@@ -22,11 +22,11 @@
 @if (cart.snapshot(); as current) {
   <button type="button" [disabled]="cart.busy()" (click)="refresh()">Refresh Cart observations</button>
   @if (!current.items.length) { <p>Your Cart is empty.</p> }
-  @else { <a routerLink="/checkout">Proceed to controlled Checkout</a> }
+  @else { <a class="store-action" routerLink="/checkout">Proceed to controlled Checkout</a> }
   <ul>
     @for (line of lines(); track line.item.subject.productId + '/' + line.item.subject.variantId; let i = $index) {
       @let subject = line.item.subject;
-      <li>
+      <li class="store-panel">
         <h2>{{ line.product?.name ?? 'Product details not confirmed' }}</h2>
         <p>Product {{ subject.productId }} · Variant {{ subject.variantId }}</p>
         @if (line.product; as product) {

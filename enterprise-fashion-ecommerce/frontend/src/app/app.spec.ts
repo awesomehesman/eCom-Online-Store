@@ -266,7 +266,10 @@ describe('Storefront foundation', () => {
     );
     expect(root.querySelector('form, img, input, [itemscope]')).toBeNull();
     expect(root.textContent).not.toMatch(/R\s*\d|ZAR|in stock|sale|discount|signed in|cart \(0\)/i);
-    expect(root.querySelectorAll('a').length).toBe(2);
+    const catalogueLink = root.querySelector<HTMLAnchorElement>('main a[href="#catalogue-heading"]');
+    expect(catalogueLink?.textContent?.trim()).toBe('Browse products');
+    expect(root.querySelector('#catalogue-heading')).not.toBeNull();
+    expect(root.querySelectorAll('a').length).toBe(3);
   });
 
   it('distinguishes unsupported addresses and offers a working return destination', async () => {

@@ -1,77 +1,83 @@
-<a routerLink="/">Back to Catalogue</a>
-<h1 #heading tabindex="-1">{{ product()?.name ?? 'Product details' }}</h1>
-<p [attr.role]="selectedVariantId() ? null : 'status'" aria-atomic="true">
-  @switch (state().kind) {
-    @case ('loading') { Loading Product details… }
-    @case ('not-found') { Product not found. }
-    @case ('unavailable') { Product details are temporarily unavailable. }
-    @case ('error') { Product details could not be loaded. }
-    @case ('product') { Product details loaded. }
-  }
-</p>
-@if (state().kind === 'unavailable' || state().kind === 'error') {
-  <button type="button" (click)="retry()">Retry</button>
-}
-@if (product(); as item) {
-  <p>{{ item.description }}</p>
-  <p>Product family: {{ item.family }}</p>
-  @if (item.variants.length) {
-    <label for="product-variant">Variant</label>
-    <select id="product-variant" #variant (change)="select(variant.value)">
-      <option value="" [selected]="selectedVariantId() === null">Choose a variant</option>
-      @for (option of item.variants; track option.variantId) {
-        <option [value]="option.variantId" [selected]="selectedVariantId() === option.variantId">{{ option.attributes.size?.label }}
-          {{ option.attributes.colour?.label }}{{ item.variantDefiningAttributes.length ? '' : 'Product variant' }}</option>
+<a class="back-to-catalogue" routerLink="/">Back to Catalogue</a>
+<div class="product-layout" [class.has-media]="media().length > 0">
+  <div class="product-information">
+    <h1 #heading tabindex="-1">{{ product()?.name ?? 'Product details' }}</h1>
+    <p [attr.role]="selectedVariantId() ? null : 'status'" aria-atomic="true">
+      @switch (state().kind) {
+        @case ('loading') { Loading Product details… }
+        @case ('not-found') { Product not found. }
+        @case ('unavailable') { Product details are temporarily unavailable. }
+        @case ('error') { Product details could not be loaded. }
+        @case ('product') { Product details loaded. }
       }
-    </select>
-  }
-  <section aria-labelledby="commercial-heading" class="commercial">
-    <h2 id="commercial-heading">Controlled commercial details</h2>
-    @if (!selectedVariantId()) { <p>Choose an eligible variant to view commercial details.</p> }
-    <div role="status" aria-atomic="true">
-      @let observed = commercialState();
-      @switch (observed.kind) {
-        @case ('loading') { <p>Loading commercial details…</p> }
-        @case ('error') { <p>Commercial details could not be verified.</p> }
-        @case ('unavailable') { <p>Commercial details are temporarily unavailable.</p> }
-        @case ('commercial') {
-          <dl>
-            <dt>Base Price</dt>
-            <dd>
-              @switch (observed.detail.basePrice.status) {
-                @case ('CURRENT') { {{ formatBasePrice(observed.detail.basePrice.amount) }} }
-                @case ('NOT_ESTABLISHED') { Base Price not confirmed }
-                @case ('UNAVAILABLE') { Base Price temporarily unavailable }
-              }
-            </dd>
-            <dt>Availability</dt>
-            <dd>
-              @switch (observed.detail.availability) {
-                @case ('POSITIVE') { In stock }
-                @case ('ZERO') { Out of stock }
-                @case ('NOT_ESTABLISHED') { Availability not confirmed }
-                @case ('UNAVAILABLE') { Availability temporarily unavailable }
-              }
-            </dd>
-          </dl>
-        }
+    </p>
+    @if (state().kind === 'unavailable' || state().kind === 'error') {
+      <button type="button" (click)="retry()">Retry</button>
+    }
+    @if (product(); as item) {
+      <p>{{ item.description }}</p>
+      <p>Product family: {{ item.family }}</p>
+      @if (item.variants.length) {
+        <label for="product-variant">Variant</label>
+        <select id="product-variant" #variant (change)="select(variant.value)">
+          <option value="" [selected]="selectedVariantId() === null">Choose a variant</option>
+          @for (option of item.variants; track option.variantId) {
+            <option [value]="option.variantId" [selected]="selectedVariantId() === option.variantId">{{ option.attributes.size?.label }}
+              {{ option.attributes.colour?.label }}{{ item.variantDefiningAttributes.length ? '' : 'Product variant' }}</option>
+          }
+        </select>
       }
-    </div>
-    <button type="button"
-      [class.commercial-retry-idle]="!canRetryCommercial()"
-      [attr.aria-disabled]="!canRetryCommercial()" (click)="retryCommercial()">Retry commercial details</button>
-  </section>
-  <a routerLink="/cart">View Cart</a>
-  @if (cart.snapshot() && selectedVariantId()) {
-    <label for="add-quantity">Intended Cart quantity</label>
-    <input #addQuantity id="add-quantity" type="number" min="1" max="99" step="1" value="1">
-    <button type="button" [disabled]="cart.busy() || !!cart.uncertain() || cart.status() !== 'ready'"
-      (click)="addToCart(addQuantity.valueAsNumber)">Add to Cart</button>
-  }
-  @if (cart.message()) { <p role="status" aria-atomic="true">{{ cart.message() }}</p> }
-  <div class="media">
-    @for (image of media(); track image.mediaId) {
-      <app-product-summary-image [media]="image" />
+      <section aria-labelledby="commercial-heading" class="commercial">
+        <h2 id="commercial-heading">Controlled commercial details</h2>
+        @if (!selectedVariantId()) { <p>Choose an eligible variant to view commercial details.</p> }
+        <div role="status" aria-atomic="true">
+          @let observed = commercialState();
+          @switch (observed.kind) {
+            @case ('loading') { <p>Loading commercial details…</p> }
+            @case ('error') { <p>Commercial details could not be verified.</p> }
+            @case ('unavailable') { <p>Commercial details are temporarily unavailable.</p> }
+            @case ('commercial') {
+              <dl>
+                <dt>Base Price</dt>
+                <dd>
+                  @switch (observed.detail.basePrice.status) {
+                    @case ('CURRENT') { {{ formatBasePrice(observed.detail.basePrice.amount) }} }
+                    @case ('NOT_ESTABLISHED') { Base Price not confirmed }
+                    @case ('UNAVAILABLE') { Base Price temporarily unavailable }
+                  }
+                </dd>
+                <dt>Availability</dt>
+                <dd>
+                  @switch (observed.detail.availability) {
+                    @case ('POSITIVE') { In stock }
+                    @case ('ZERO') { Out of stock }
+                    @case ('NOT_ESTABLISHED') { Availability not confirmed }
+                    @case ('UNAVAILABLE') { Availability temporarily unavailable }
+                  }
+                </dd>
+              </dl>
+            }
+          }
+        </div>
+        <button type="button"
+          [class.commercial-retry-idle]="!canRetryCommercial()"
+          [attr.aria-disabled]="!canRetryCommercial()" (click)="retryCommercial()">Retry commercial details</button>
+      </section>
+      <a class="view-cart" routerLink="/cart">View Cart</a>
+      @if (cart.snapshot() && selectedVariantId()) {
+        <label for="add-quantity">Intended Cart quantity</label>
+        <input #addQuantity id="add-quantity" type="number" min="1" max="99" step="1" value="1">
+        <button class="store-action add-to-cart" type="button" [disabled]="cart.busy() || !!cart.uncertain() || cart.status() !== 'ready'"
+          (click)="addToCart(addQuantity.valueAsNumber)">Add to Cart</button>
+      }
+      @if (cart.message()) { <p role="status" aria-atomic="true">{{ cart.message() }}</p> }
     }
   </div>
-}
+  @if (product() && media().length) {
+    <div class="media">
+      @for (image of media(); track image.mediaId) {
+        <app-product-summary-image [media]="image" />
+      }
+    </div>
+  }
+</div>

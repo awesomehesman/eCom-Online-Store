@@ -1,4 +1,10 @@
-<app-storefront-page-state state="catalogue" />
+<div class="catalogue-intro">
+  <div class="catalogue-intro-copy">
+    <app-storefront-page-state state="catalogue" />
+    <a class="store-action" href="#catalogue-heading">Browse products</a>
+  </div>
+  <div class="catalogue-editorial" aria-hidden="true"></div>
+</div>
 <section aria-labelledby="catalogue-heading">
   <h2 #catalogueHeading id="catalogue-heading" tabindex="-1">Catalogue</h2>
   @if (searchEntry; as path) {

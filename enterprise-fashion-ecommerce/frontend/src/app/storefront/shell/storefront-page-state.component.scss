@@ -1,1 +1,3 @@
 :host { display: block; }
+h1 { margin: 0; font-size: clamp(2rem, 5vw, 4.5rem); }
+p { max-inline-size: 48ch; color: var(--store-muted); margin-block: 1rem 0; }
