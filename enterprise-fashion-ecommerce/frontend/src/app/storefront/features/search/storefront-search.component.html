@@ -5,7 +5,7 @@
   <input #query id="product-search-query" type="search" autocomplete="off" spellcheck="false" maxlength="320"
          aria-describedby="search-hint search-feedback" [value]="draftKeyword()" (input)="draftKeyword.set(query.value)"
          [attr.aria-invalid]="current.kind === 'invalid' || current.kind === 'invalid-input' ? 'true' : null">
-  <p id="search-hint">Enter 2 to 80 characters and up to eight words, or choose a size or colour.</p>
+  <p id="search-hint">Enter 2 to 80 characters and up to eight words, or choose a size, colour, or price range.</p>
   <div class="search-controls">
     <div>
       <label for="product-search-family">Size family</label>
@@ -43,9 +43,27 @@
       </select>
     </div>
   </div>
+  <div class="price-controls">
+    <div>
+      <label for="product-search-min-price">Minimum price (R)</label>
+      <input #minPrice id="product-search-min-price" type="text" inputmode="decimal" autocomplete="off"
+             [value]="draftMinPrice()" (input)="draftMinPrice.set(minPrice.value)"
+             [attr.aria-invalid]="isMinPriceInvalid() ? 'true' : null"
+             aria-describedby="price-hint price-feedback">
+    </div>
+    <div>
+      <label for="product-search-max-price">Maximum price (R)</label>
+      <input #maxPrice id="product-search-max-price" type="text" inputmode="decimal" autocomplete="off"
+             [value]="draftMaxPrice()" (input)="draftMaxPrice.set(maxPrice.value)"
+             [attr.aria-invalid]="isMaxPriceInvalid() ? 'true' : null"
+             aria-describedby="price-hint price-feedback">
+    </div>
+  </div>
+  <p id="price-hint">Enter prices as digits with an optional decimal point. Both fields are optional.</p>
+  <p id="price-feedback" role="alert" aria-atomic="true">{{ priceErrorMessage() }}</p>
   <div class="search-actions">
-    <button type="submit">Apply</button>
-    <button type="button" (click)="clear()">Clear</button>
+    <button type="submit">Apply Filters</button>
+    <button type="button" (click)="clear()">Reset All</button>
   </div>
 </form>
 <section aria-labelledby="search-results-heading">
@@ -60,6 +78,16 @@
       }
       @if (criteria.colour) {
         <button type="button" (click)="removeFilter('colour')">Remove colour: Black</button>
+      }
+      @if (appliedPriceDescription(); as priceDesc) {
+        @if (criteria.minPrice && criteria.maxPrice) {
+          <button type="button" (click)="removeFilter('minPrice')">Remove min price: R{{ criteria.minPrice }}</button>
+          <button type="button" (click)="removeFilter('maxPrice')">Remove max price: R{{ criteria.maxPrice }}</button>
+        } @else if (criteria.minPrice) {
+          <button type="button" (click)="removeFilter('minPrice')">Remove min price: R{{ criteria.minPrice }}</button>
+        } @else if (criteria.maxPrice) {
+          <button type="button" (click)="removeFilter('maxPrice')">Remove max price: R{{ criteria.maxPrice }}</button>
+        }
       }
     </div>
   }

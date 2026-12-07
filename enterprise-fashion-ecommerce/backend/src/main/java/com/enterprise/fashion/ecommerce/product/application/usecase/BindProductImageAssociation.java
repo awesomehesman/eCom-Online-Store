@@ -72,6 +72,7 @@ public final class BindProductImageAssociation {
     }
 
     private ProductImageAssociationBinding bindInTransaction(Command command) {
+        products.lockSearchCoverageWitness();
         Product product = products.load(command.productId())
                 .orElseThrow(() -> new Rejected(Reason.PRODUCT_NOT_FOUND));
         if (!product.revision().equals(command.productRevision())) {

@@ -3,17 +3,21 @@ package com.enterprise.fashion.ecommerce.product.domain.model;
 import java.math.BigDecimal;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Canonical Size under standard 1.0.0; Product-level applicability is a separate decision. */
 public record ProductSize(ProductFamily family, String code) {
     private static final Set<String> APPAREL_CODES = Set.of("XS", "S", "M", "L", "XL", "XXL", "XXXL");
+
+    private static final Pattern APPAREL_TOKEN = Pattern.compile("[A-Za-z]+");
+    private static final Pattern FOOTWEAR_TOKEN = Pattern.compile("(?:[3-9]|1[0-3])(?:\\.[0-9]+)?");
 
     public ProductSize {
         if (family == null || code == null) {
             throw invalid();
         }
         if (family.equals(ProductFamily.APPAREL)) {
-            if (!code.matches("[A-Za-z]+")) {
+            if (!APPAREL_TOKEN.matcher(code).matches()) {
                 throw invalid();
             }
             code = code.toUpperCase(Locale.ROOT);
@@ -22,7 +26,7 @@ public record ProductSize(ProductFamily family, String code) {
             }
         } else if (family.equals(ProductFamily.FOOTWEAR)) {
             // Exact numeric representations only: no exponent, signs, whitespace or system conversion.
-            if (!code.matches("(?:[3-9]|1[0-3])(?:\\.[0-9]+)?")) {
+            if (!FOOTWEAR_TOKEN.matcher(code).matches()) {
                 throw invalid();
             }
             BigDecimal value = new BigDecimal(code);

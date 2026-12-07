@@ -66,11 +66,21 @@ public final class Product {
         if (variants == null) {
             throw new IllegalArgumentException("Product Variant membership is required");
         }
-        Product restored = new Product(id, family, standard, sizeApplicable, colourApplicable, lifecycle, List.of());
+        Product context = new Product(id, family, standard, sizeApplicable, colourApplicable, lifecycle, List.of());
+        var variantIds = new java.util.HashSet<ProductVariantId>();
+        var configurations = new java.util.HashSet<VariantConfiguration>();
+        var accepted = new ArrayList<ProductVariant>(variants.size());
         for (ProductVariant variant : variants) {
-            restored = restored.withVariant(variant);
+            var configuration = context.requireCompatibleVariant(variant);
+            if (!variantIds.add(variant.id())) {
+                throw new IllegalArgumentException("Duplicate Product Variant identifier");
+            }
+            if (!configurations.add(configuration)) {
+                throw new IllegalArgumentException("Duplicate Product Variant configuration");
+            }
+            accepted.add(variant);
         }
-        return restored;
+        return new Product(id, family, standard, sizeApplicable, colourApplicable, lifecycle, accepted);
     }
 
     /** Restores structural metadata; a matching revision proves no acceptance or publication. */
@@ -102,15 +112,7 @@ public final class Product {
 
     /** Accepts one Variant only after checking all membership invariants; never replaces prior state. */
     public Product withVariant(ProductVariant variant) {
-        if (variant == null || !id.equals(variant.productId())) {
-            throw new IllegalArgumentException("Variant must belong to this Product");
-        }
-        VariantConfiguration configuration = variant.configuration();
-        if (!family.equals(configuration.family()) || !standard.equals(configuration.standard())
-                || sizeApplicable != configuration.sizeApplicable()
-                || colourApplicable != configuration.colourApplicable()) {
-            throw new IllegalArgumentException("Variant configuration is incompatible with this Product");
-        }
+        VariantConfiguration configuration = requireCompatibleVariant(variant);
         for (ProductVariant existing : variants) {
             if (existing.id().equals(variant.id())) {
                 throw new IllegalArgumentException("Duplicate Product Variant identifier");
@@ -122,6 +124,19 @@ public final class Product {
         List<ProductVariant> accepted = new ArrayList<>(variants);
         accepted.add(variant);
         return new Product(id, family, standard, sizeApplicable, colourApplicable, lifecycle, accepted, content, media);
+    }
+
+    private VariantConfiguration requireCompatibleVariant(ProductVariant variant) {
+        if (variant == null || !id.equals(variant.productId())) {
+            throw new IllegalArgumentException("Variant must belong to this Product");
+        }
+        VariantConfiguration configuration = variant.configuration();
+        if (!family.equals(configuration.family()) || !standard.equals(configuration.standard())
+                || sizeApplicable != configuration.sizeApplicable()
+                || colourApplicable != configuration.colourApplicable()) {
+            throw new IllegalArgumentException("Variant configuration is incompatible with this Product");
+        }
+        return configuration;
     }
 
     public ProductContent content() { return content; }

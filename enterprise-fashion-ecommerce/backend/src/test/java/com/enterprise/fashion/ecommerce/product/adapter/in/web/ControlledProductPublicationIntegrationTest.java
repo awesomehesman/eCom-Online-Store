@@ -261,6 +261,10 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
         assertThat(POSTGRESQL.getContainerInfo().getNetworkSettings().getPorts().getBindings()
                 .get(new ExposedPort(5432))).isNotEmpty()
                 .allSatisfy(binding -> assertThat(binding.getHostIp()).isEqualTo("127.0.0.1"));
+        if ("true".equals(System.getenv("COMMERCIAL_PRICE_BROWSER"))) {
+            servePriceSearchFixture(state, port);
+            return;
+        }
         var legacyPublications = new java.util.LinkedHashMap<Product, UUID>();
         Product first = null;
         UUID firstAcceptance = null;
@@ -409,6 +413,53 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
         if (!interactive) assertThat(privacyVerified).as("Integrated browser privacy checkpoint").isTrue();
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private BasePricePersistencePort priceBrowserPersistence;
+
+    private void servePriceSearchFixture(Path state, String port) throws Exception {
+        for (int index = 0; index < 22; index++) {
+            String id = "price-fixture-%02d".formatted(index);
+            boolean multiple = index < 3;
+            var product = demoProduct(state, port, id, "Price Coat %02d".formatted(index), multiple, "pricebrowser");
+            publish(product);
+            commercial.price(product.id(), new ProductVariantId(id + (multiple ? "-m" : "-one")),
+                    BasePriceAuthorizationPort.Action.INITIALIZE, null, index == 1 ? "80" : index == 2 ? "20" : "25");
+            if (index == 1) commercial.price(product.id(), new ProductVariantId(id + "-l"),
+                    BasePriceAuthorizationPort.Action.INITIALIZE, null, "25");
+        }
+        publish(demoProduct(state, port, "price-fixture-missing", "Missing Price Coat", false, "pricebrowser"));
+        var withdrawn = demoProduct(state, port, "price-fixture-withdrawn", "Withdrawn Price Coat", false, "pricebrowser");
+        publish(withdrawn);
+        var variant = new ProductVariantId("price-fixture-withdrawn-one");
+        String head = commercial.price(withdrawn.id(), variant, BasePriceAuthorizationPort.Action.INITIALIZE, null, "25");
+        commercial.price(withdrawn.id(), variant, BasePriceAuthorizationPort.Action.WITHDRAW, head, null);
+
+        var owner = new com.enterprise.fashion.ecommerce.pricing.application.query.ObserveSearchBasePrices(
+                priceBrowserPersistence, transactionManager);
+        var unavailable = new java.util.concurrent.atomic.AtomicBoolean();
+        cleanupFixture.installPrice((subjects, deadline) -> unavailable.get()
+                ? new com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence.Unavailable()
+                : owner.observe(subjects, deadline), (phase, elapsed) -> { }, json);
+        try {
+            Files.writeString(state.resolve("backend.tmp"), Integer.toString(backendPort));
+            Files.move(state.resolve("backend.tmp"), state.resolve("backend-port"), StandardCopyOption.ATOMIC_MOVE);
+            long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+            while (!Files.exists(state.resolve("stop")) && System.nanoTime() < deadline) {
+                if (Files.deleteIfExists(state.resolve("price-unavailable"))) {
+                    unavailable.set(true);
+                    Files.writeString(state.resolve("price-unavailable-set"), "");
+                }
+                if (Files.deleteIfExists(state.resolve("price-recover"))) {
+                    unavailable.set(false);
+                    Files.writeString(state.resolve("price-recovered"), "");
+                }
+                Thread.sleep(20);
+            }
+        } finally {
+            cleanupFixture.removeWorkload();
+        }
+    }
+
     private record SearchPublication(Product product, UUID acceptance) {}
 
     private record SearchFilterFixture(SearchPublication cursorTarget, SearchPublication cartTarget) {}
@@ -548,7 +599,7 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
                 POSTGRESQL.getUsername(), POSTGRESQL.getPassword());
         org.flywaydb.core.Flyway.configure().dataSource(source).target("24").load().migrate();
         var upgrade = org.flywaydb.core.Flyway.configure().dataSource(source).load();
-        assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(5); // V25 through V29
+        assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(6); // V25 through V29.1
         upgrade.validate();
         assertThat(JdbcClient.create(source).sql("SELECT count(*) FROM checkout.attempt_revision").query(Long.class).single())
                 .isZero();
@@ -3034,6 +3085,20 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
             // Resource-exhaustion probes can permanently quarantine a permit on their controller.
             var endpoint = new StorefrontSearchController(
                     new SearchStorefrontProducts(new ProductSearchSourceAdapter(probe)), json);
+            assertThat(workload.compareAndSet(null, endpoint)).isTrue();
+        }
+
+        void installPrice(com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence prices,
+                SearchStorefrontProducts.Measurements measurements, ObjectMapper json) {
+            installPrice(normal, prices, measurements, json);
+        }
+
+        void installPrice(PostgresSearchableProductRead productRead,
+                com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence prices,
+                SearchStorefrontProducts.Measurements measurements, ObjectMapper json) {
+            var endpoint = new StorefrontSearchController(
+                    new SearchStorefrontProducts(new ProductSearchSourceAdapter(productRead), prices, measurements),
+                    json, telemetry);
             assertThat(workload.compareAndSet(null, endpoint)).isTrue();
         }
 

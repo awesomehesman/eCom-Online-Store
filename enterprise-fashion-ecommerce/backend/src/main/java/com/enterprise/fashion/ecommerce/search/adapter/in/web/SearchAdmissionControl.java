@@ -25,7 +25,11 @@ final class SearchAdmissionControl {
         Thread worker = Thread.ofVirtual().unstarted(() -> {
             boolean cleanupConfirmed = true;
             try {
-                response.complete(work.get());
+                if (deadline - System.nanoTime() <= 0 || Thread.currentThread().isInterrupted()) {
+                    response.complete(reject.apply(Rejection.DEADLINE));
+                } else {
+                    response.complete(work.get());
+                }
             } catch (SearchableProductSource.CleanupUnconfirmed uncertain) {
                 // No evidence proves termination. Keep this slot unavailable for the runtime's lifetime.
                 cleanupConfirmed = false;
@@ -43,7 +47,10 @@ final class SearchAdmissionControl {
             return reject.apply(Rejection.ERROR);
         }
         try {
-            return response.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) throw new TimeoutException();
+            T selected = response.get(remaining, TimeUnit.NANOSECONDS);
+            return deadline - System.nanoTime() <= 0 ? reject.apply(Rejection.DEADLINE) : selected;
         } catch (TimeoutException expired) {
             worker.interrupt();
             return reject.apply(Rejection.DEADLINE);

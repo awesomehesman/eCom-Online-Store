@@ -37,6 +37,7 @@ public final class UpdateDraftProduct {
         }
         try {
             return Objects.requireNonNull(writes.execute(status -> {
+                products.lockSearchCoverageWitness();
                 Product current = products.load(command.id()).orElseThrow(() -> new Rejected(Reason.NOT_FOUND));
                 if (current.lifecycle() != ProductLifecycle.DRAFT) { throw new Rejected(Reason.NOT_DRAFT); }
                 if (!current.revision().equals(command.expectedRevision())) { throw new Rejected(Reason.REVISION_CONFLICT); }

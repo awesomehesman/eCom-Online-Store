@@ -378,6 +378,8 @@ class PublishProductTest {
     // === Test Doubles ===
 
     private static class TestPersistence implements ProductPersistencePort {
+        @Override public void lockSearchCoverageWitness() { }
+        @Override public Optional<CoverageWitness> readSearchCoverageWitness() { return Optional.empty(); }
         private Product product;
         private boolean updateSuccess;
         private boolean updateLifecycleCalled;

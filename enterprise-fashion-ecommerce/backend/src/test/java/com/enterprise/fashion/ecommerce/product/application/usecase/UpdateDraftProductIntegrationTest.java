@@ -196,17 +196,18 @@ class UpdateDraftProductIntegrationTest {
     @Test
     void concurrentWritersHaveExactlyOneWinnerWithoutRetry() throws Exception {
         Product original = draft();
-        CyclicBarrier readBoth = new CyclicBarrier(2);
+        CyclicBarrier bothReadyToAcquireCoverage = new CyclicBarrier(2);
         doAnswer(invocation -> {
-            readBoth.await(10, TimeUnit.SECONDS);
+            bothReadyToAcquireCoverage.await(10, TimeUnit.SECONDS);
             return invocation.callRealMethod();
-        }).when(adapter).replaceDraft(any(), any());
+        }).when(adapter).lockSearchCoverageWitness();
         try (var workers = Executors.newFixedThreadPool(2)) {
             var one = workers.submit(() -> attempt(command(original, "Writer one", original.variants(), List.of())));
             var two = workers.submit(() -> attempt(command(original, "Writer two", original.variants(), List.of())));
             assertThat(List.of(one.get(20, TimeUnit.SECONDS), two.get(20, TimeUnit.SECONDS)))
                     .containsExactlyInAnyOrder("UPDATED", "REVISION_CONFLICT");
         }
+        org.mockito.Mockito.verify(adapter).replaceDraft(any(), any());
         Product loaded = products.load(original.id()).orElseThrow();
         assertThat(loaded.content().description()).isIn("Writer one", "Writer two");
         assertThat(loaded.revision()).isNotEqualTo(original.revision());

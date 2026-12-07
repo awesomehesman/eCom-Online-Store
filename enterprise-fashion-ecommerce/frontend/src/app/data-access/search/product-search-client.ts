@@ -17,12 +17,104 @@ export type SearchFamily = keyof typeof productSearchSizes;
 export type SearchSize = (typeof productSearchSizes)[SearchFamily][number];
 export type SearchColour = 'BLACK';
 export type SearchSort = 'product-id-asc' | 'name-asc';
+export type SearchCurrency = 'ZAR';
+
+/**
+ * Price bounds for search filtering. Values are exact decimal strings preserving
+ * full precision without floating-point conversion.
+ */
+export interface PriceBounds {
+  readonly minPrice?: string;
+  readonly maxPrice?: string;
+  readonly currency: SearchCurrency;
+}
 
 export interface ProductSearchCriteria {
   readonly query?: string;
   readonly size?: SearchSize;
   readonly colour?: SearchColour;
   readonly sort?: SearchSort;
+  readonly minPrice?: string;
+  readonly maxPrice?: string;
+}
+
+/**
+ * Exact decimal validation pattern per approved lexical rules:
+ * - Maximum 30 integral digits
+ * - Maximum 30 fractional digits
+ * - Maximum 61 ASCII bytes
+ * - No unnecessary leading zeros (except for 0 itself or 0.xxx)
+ * - No negative values
+ * - No explicit positive signs
+ * - No exponent notation
+ * - No whitespace
+ * - No Unicode digits
+ * - Strict end-of-input (negative lookahead rejects any trailing content)
+ */
+const pricePattern = /^(?:0|[1-9][0-9]{0,29})(?:\.[0-9]{1,30})?(?![\s\S])/;
+
+/** Validates a price string against the approved lexical rules. */
+export function validatePriceInput(value: string): boolean {
+  if (value === '') return true; // Empty means absent bound
+  if (value.length > 61 || new TextEncoder().encode(value).length > 61) return false;
+  return pricePattern.test(value);
+}
+
+/**
+ * Canonicalizes equivalent decimal values by removing trailing zeros after the decimal point.
+ * For example: "25.00" becomes "25", "25.10" becomes "25.1"
+ * Preserves significant fractional precision: "25.00000000000000000001" remains unchanged.
+ * Returns null if the input is invalid.
+ */
+export function canonicalizePriceInput(value: string): string | null {
+  if (value === '') return null;
+  if (!validatePriceInput(value)) return null;
+  // Handle pure integer case
+  if (!value.includes('.')) return value;
+  // Remove trailing zeros from fractional part
+  let result = value.replace(/\.?0+$/, '');
+  // If we stripped everything after the decimal, return the integer part
+  if (result === '' || result.endsWith('.')) result = result.replace(/\.$/, '');
+  return result || '0';
+}
+
+/**
+ * Compares two decimal strings exactly without floating-point conversion.
+ * Returns: -1 if a < b, 0 if a == b, 1 if a > b
+ * Both values must be valid canonical decimal strings.
+ */
+export function compareDecimalStrings(a: string, b: string): -1 | 0 | 1 {
+  // Normalize to same form by splitting on decimal point
+  const [aInt, aFrac = ''] = a.split('.');
+  const [bInt, bFrac = ''] = b.split('.');
+
+  // Compare integer parts by length first (longer means larger for positive numbers)
+  if (aInt.length !== bInt.length) return aInt.length > bInt.length ? 1 : -1;
+
+  // Same length, compare lexicographically (works for numeric strings)
+  if (aInt !== bInt) return aInt > bInt ? 1 : -1;
+
+  // Integer parts equal, compare fractional parts
+  // Pad to same length for comparison
+  const maxFracLen = Math.max(aFrac.length, bFrac.length);
+  const aPadded = aFrac.padEnd(maxFracLen, '0');
+  const bPadded = bFrac.padEnd(maxFracLen, '0');
+
+  if (aPadded === bPadded) return 0;
+  return aPadded > bPadded ? 1 : -1;
+}
+
+/**
+ * Validates that minPrice <= maxPrice using exact decimal comparison.
+ * Returns true if bounds are valid (min <= max or either is absent).
+ */
+export function validatePriceBounds(minPrice: string | undefined, maxPrice: string | undefined): boolean {
+  if (minPrice === undefined || maxPrice === undefined) return true;
+  if (minPrice === '' || maxPrice === '') return true;
+  const minCanonical = canonicalizePriceInput(minPrice);
+  const maxCanonical = canonicalizePriceInput(maxPrice);
+  if (minCanonical === null || maxCanonical === null) return false;
+  return compareDecimalStrings(minCanonical, maxCanonical) <= 0;
 }
 
 export interface ProductSearchRequest extends ProductSearchCriteria {
@@ -139,6 +231,13 @@ export class ProductSearchClient {
     if (request.size !== undefined) params['size'] = request.size;
     if (request.colour !== undefined) params['colour'] = request.colour;
     if (request.sort !== undefined) params['sort'] = request.sort;
+    // Price bounds: include currency exactly once when either bound is present
+    const hasPrice = request.minPrice !== undefined || request.maxPrice !== undefined;
+    if (hasPrice) {
+      if (request.minPrice !== undefined) params['minPrice'] = request.minPrice;
+      if (request.maxPrice !== undefined) params['maxPrice'] = request.maxPrice;
+      params['currency'] = 'ZAR';
+    }
     params['pageSize'] = String(request.pageSize);
     if (request.cursor !== null) params['cursor'] = request.cursor;
     return this.http.get('/api/v1/search/products', {

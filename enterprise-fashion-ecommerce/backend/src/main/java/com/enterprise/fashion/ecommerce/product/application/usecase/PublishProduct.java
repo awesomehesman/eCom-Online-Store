@@ -49,6 +49,7 @@ public final class PublishProduct {
             throw new IllegalStateException("PublishProduct must own its transaction boundary");
         }
         return Objects.requireNonNull(writes.execute(status -> {
+            products.lockSearchCoverageWitness();
             // 1. Load current Product
             Product product = products.load(command.id()).orElse(null);
             if (product == null) {

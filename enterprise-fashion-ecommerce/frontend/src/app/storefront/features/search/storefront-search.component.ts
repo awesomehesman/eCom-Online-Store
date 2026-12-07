@@ -4,19 +4,24 @@ import { Subscription } from 'rxjs';
 
 import {
   ProductSearchClient, ProductSearchCriteria, SearchFamily, SearchObservation, SearchSize, SearchSort, productSearchSizes,
+  validatePriceInput, canonicalizePriceInput, validatePriceBounds,
 } from '../../../data-access/search/product-search-client';
 
-type SearchState = SearchObservation | { readonly kind: 'initial' | 'loading' | 'invalid-input' };
+type SearchState = SearchObservation | { readonly kind: 'initial' | 'loading' | 'invalid-input' | 'invalid-price' };
 const pageSize = 20;
 const whitespace = /\p{White_Space}+/gu;
 const messages = {
   'invalid-input': 'Enter a search term using up to eight words and 320 UTF-8 bytes, or choose a filter.',
+  'invalid-price': 'Enter a valid price. Use digits and an optional decimal point.',
   invalid: 'Use 2 to 80 characters and up to eight words, then search again.',
   restart: 'Search results have changed. Restart Search to see current products.',
   throttled: 'Search is busy. Wait a moment before trying again.',
   unavailable: 'Search is temporarily unavailable. Try again later.',
   error: 'Search could not be completed. Try again.',
 } as const;
+
+/** Price validation error types */
+type PriceValidationError = 'invalid-min' | 'invalid-max' | 'reversed-bounds' | null;
 
 @Component({
   standalone: true,
@@ -28,6 +33,8 @@ const messages = {
 export class StorefrontSearchComponent {
   private readonly client = inject(ProductSearchClient);
   private readonly input = viewChild.required<ElementRef<HTMLInputElement>>('query');
+  private readonly minPriceInput = viewChild.required<ElementRef<HTMLInputElement>>('minPrice');
+  private readonly maxPriceInput = viewChild.required<ElementRef<HTMLInputElement>>('maxPrice');
   private readonly resultsHeading = viewChild.required<ElementRef<HTMLElement>>('resultsHeading');
   private inFlight?: Subscription;
   private generation = 0;
@@ -39,6 +46,9 @@ export class StorefrontSearchComponent {
   protected readonly draftSize = signal<SearchSize | ''>('');
   protected readonly draftColour = signal<'' | 'BLACK'>('');
   protected readonly draftSort = signal<SearchSort>('product-id-asc');
+  protected readonly draftMinPrice = signal('');
+  protected readonly draftMaxPrice = signal('');
+  protected readonly priceValidationError = signal<PriceValidationError>(null);
   protected readonly applied = signal<Readonly<ProductSearchCriteria> | null>(null);
   protected readonly sizes = computed<readonly SearchSize[]>(() => {
     const family = this.draftFamily();
@@ -58,17 +68,62 @@ export class StorefrontSearchComponent {
     const size = this.draftSize();
     const colour = this.draftColour();
     const sort = this.draftSort();
-    if ((query !== '' && !this.validInput(query)) || (query === '' && size === '' && colour === '')) {
+    const minPriceRaw = this.draftMinPrice();
+    const maxPriceRaw = this.draftMaxPrice();
+
+    // Validate price inputs with actual focus management (FINAL-02)
+    this.priceValidationError.set(null);
+    if (minPriceRaw !== '' && !validatePriceInput(minPriceRaw)) {
+      this.abandon();
+      this.priceValidationError.set('invalid-min');
+      this.state.set({ kind: 'invalid-price' });
+      this.minPriceInput().nativeElement.focus();
+      return;
+    }
+    if (maxPriceRaw !== '' && !validatePriceInput(maxPriceRaw)) {
+      this.abandon();
+      this.priceValidationError.set('invalid-max');
+      this.state.set({ kind: 'invalid-price' });
+      this.maxPriceInput().nativeElement.focus();
+      return;
+    }
+    if (!validatePriceBounds(minPriceRaw || undefined, maxPriceRaw || undefined)) {
+      this.abandon();
+      this.priceValidationError.set('reversed-bounds');
+      this.state.set({ kind: 'invalid-price' });
+      this.minPriceInput().nativeElement.focus();
+      return;
+    }
+
+    // Canonicalize valid price bounds
+    const minPrice = minPriceRaw !== '' ? canonicalizePriceInput(minPriceRaw) : null;
+    const maxPrice = maxPriceRaw !== '' ? canonicalizePriceInput(maxPriceRaw) : null;
+    const hasPrice = minPrice !== null || maxPrice !== null;
+
+    // Check for valid search criteria (keyword OR size OR colour OR price)
+    const hasNonPriceCriteria = query !== '' || size !== '' || colour !== '';
+    if (!hasNonPriceCriteria && !hasPrice) {
       this.abandon();
       this.state.set({ kind: 'invalid-input' });
       this.input().nativeElement.focus();
       return;
     }
+
+    // Validate keyword if present
+    if (query !== '' && !this.validInput(query)) {
+      this.abandon();
+      this.state.set({ kind: 'invalid-input' });
+      this.input().nativeElement.focus();
+      return;
+    }
+
     this.apply({
       ...(query !== '' ? { query } : {}),
       ...(size !== '' ? { size } : {}),
       ...(colour !== '' ? { colour } : {}),
       ...(sort === 'name-asc' ? { sort } : {}),
+      ...(minPrice !== null ? { minPrice } : {}),
+      ...(maxPrice !== null ? { maxPrice } : {}),
     });
   }
 
@@ -88,14 +143,23 @@ export class StorefrontSearchComponent {
     return size.startsWith('Footwear:') ? 'UK ' + size.split(':')[2] : size.split(':')[1];
   }
 
-  protected removeFilter(filter: 'size' | 'colour'): void {
+  protected removeFilter(filter: 'size' | 'colour' | 'minPrice' | 'maxPrice'): void {
     const current = this.applied();
     if (!current || current[filter] === undefined) return;
     const remaining = { ...current };
     delete remaining[filter];
     if (filter === 'size' && this.draftSize() === current.size) this.draftSize.set('');
     if (filter === 'colour' && this.draftColour() === current.colour) this.draftColour.set('');
-    if (!remaining.query && !remaining.size && !remaining.colour) {
+    // Use canonical comparison for price fields: 25.00 should match applied 25
+    if (filter === 'minPrice') {
+      const draftCanonical = canonicalizePriceInput(this.draftMinPrice());
+      if (draftCanonical === current.minPrice) this.draftMinPrice.set('');
+    }
+    if (filter === 'maxPrice') {
+      const draftCanonical = canonicalizePriceInput(this.draftMaxPrice());
+      if (draftCanonical === current.maxPrice) this.draftMaxPrice.set('');
+    }
+    if (!remaining.query && !remaining.size && !remaining.colour && !remaining.minPrice && !remaining.maxPrice) {
       this.abandon();
       this.input().nativeElement.focus();
       return;
@@ -116,6 +180,7 @@ export class StorefrontSearchComponent {
     this.inFlight = undefined;
     this.applied.set(null);
     this.resetContinuation();
+    this.priceValidationError.set(null);
     this.state.set({ kind: 'initial' });
   }
 
@@ -126,6 +191,9 @@ export class StorefrontSearchComponent {
     this.draftSize.set('');
     this.draftColour.set('');
     this.draftSort.set('product-id-asc');
+    this.draftMinPrice.set('');
+    this.draftMaxPrice.set('');
+    this.priceValidationError.set(null);
     this.input().nativeElement.focus();
   }
 
@@ -157,6 +225,42 @@ export class StorefrontSearchComponent {
 
   protected feedback(kind: SearchState['kind']): string {
     return kind === 'initial' || kind === 'loading' || kind === 'page' ? '' : messages[kind];
+  }
+
+  protected priceErrorMessage(): string {
+    const error = this.priceValidationError();
+    switch (error) {
+      case 'invalid-min': return 'Enter a valid minimum price.';
+      case 'invalid-max': return 'Enter a valid maximum price.';
+      case 'reversed-bounds': return 'Maximum price must be greater than or equal to minimum price.';
+      default: return '';
+    }
+  }
+
+  protected isMinPriceInvalid(): boolean {
+    const error = this.priceValidationError();
+    return error === 'invalid-min' || error === 'reversed-bounds';
+  }
+
+  protected isMaxPriceInvalid(): boolean {
+    const error = this.priceValidationError();
+    return error === 'invalid-max' || error === 'reversed-bounds';
+  }
+
+  /** Returns applied price range description for display */
+  protected appliedPriceDescription(): string | null {
+    const criteria = this.applied();
+    if (!criteria) return null;
+    const min = criteria.minPrice;
+    const max = criteria.maxPrice;
+    if (min !== undefined && max !== undefined) {
+      return `R${min} – R${max}`;
+    } else if (min !== undefined) {
+      return `R${min} or more`;
+    } else if (max !== undefined) {
+      return `R${max} or less`;
+    }
+    return null;
   }
 
   protected status(current: SearchState): string {

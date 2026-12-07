@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { request as upstream } from 'node:http';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
@@ -13,11 +13,14 @@ import { once } from 'node:events';
 
 const frontend = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const flags = process.argv.slice(2);
-if (flags.length > 1 || (flags.length && !['--verify', '--search-verify', '--search-interactive'].includes(flags[0]))) {
-  throw new Error('Choose one runner mode: --verify, --search-verify or --search-interactive');
+if (flags.length > 1 || (flags.length && !['--verify', '--search-verify', '--price-verify', '--search-interactive'].includes(flags[0]))) {
+  throw new Error('Choose one runner mode: --verify, --search-verify, --price-verify or --search-interactive');
 }
 const interactive = flags[0] === '--search-interactive';
-const search = interactive || flags[0] === '--search-verify';
+const price = flags[0] === '--price-verify';
+const priceEvidence = price ? resolve(process.env.PRICE_BROWSER_EVIDENCE ?? '/tmp/price-04-browser') : undefined;
+if (priceEvidence) await mkdir(priceEvidence, { recursive: true });
+const search = interactive || price || flags[0] === '--search-verify';
 const sessionSeconds = interactive ? Number(process.env.SEARCH_REVIEW_SESSION_SECONDS ?? '3600') : 0;
 if (interactive && (!Number.isInteger(sessionSeconds) || sessionSeconds < 1 || sessionSeconds > 3600)) {
   throw new Error('Search review session must be from 1 to 3600 seconds');
@@ -132,7 +135,8 @@ try {
         return;
       }
       const searchMedia = search && /^\/demo-media\/(search-fixture-[0-9]{2}-art-0\.png)$/.exec(path);
-      const media = searchMedia || /^\/demo-media\/(demo-(?:coat|scarf|purchase)-art-[0-2]\.png)$/.exec(path);
+      const priceMedia = price && /^\/demo-media\/(price-fixture-[a-z0-9-]+-art-[0-2]\.png)$/.exec(path);
+      const media = searchMedia || priceMedia || /^\/demo-media\/(demo-(?:coat|scarf|purchase)-art-[0-2]\.png)$/.exec(path);
       const file = media ? join(state, media[1]) : resolve(root, '.' + (extname(path) ? path : '/index.html'));
       if (!media && !file.startsWith(root + '/')) { res.writeHead(404).end(); return; }
       if (!(await stat(file)).isFile()) { res.writeHead(404).end(); return; }
@@ -159,6 +163,7 @@ try {
       : ['--tests', '*ControlledProductPublicationIntegrationTest.serveIsolatedCommercialDemo'])], {
     cwd: resolve(frontend, '../backend'), detached: true,
     env: { ...localTools, COMMERCIAL_CART_SECRET: cartSecret, COMMERCIAL_CART_BOOTSTRAP_LIFETIME: cartBootstrapLifetime, COMMERCIAL_DEMO_STATE: state, COMMERCIAL_DEMO_PORT: String(server.address().port),
+      ...(price ? { COMMERCIAL_PRICE_BROWSER: 'true' } : {}),
       ...(interactive ? { COMMERCIAL_SEARCH_REVIEW_SECONDS: String(sessionSeconds) } : {}) },
   }).then(() => { stopping = true; }, failure => { stopping = true; return failure; });
   while (!stopping && Date.now() - started < 180000) {
@@ -205,8 +210,10 @@ try {
       console.log('Search review session expired.');
     }
   } else if (search || flags[0] === '--verify') {
-    await run(process.execPath, ['scripts/verify-accessibility.mjs', ...(search ? ['--search-integrated'] : [])], {
-      cwd: frontend, env: { ...process.env, COMMERCIAL_CART_SECRET: cartSecret, COMMERCIAL_DEMO_URL: url, COMMERCIAL_DEMO_SPKI: pin, COMMERCIAL_DEMO_STATE: state },
+    await run(process.execPath, ['scripts/verify-accessibility.mjs', ...(search ? ['--search-integrated'] : []), ...(price ? ['--price-integrated'] : [])], {
+      cwd: frontend, env: { ...process.env, COMMERCIAL_CART_SECRET: cartSecret, COMMERCIAL_DEMO_URL: url,
+        COMMERCIAL_DEMO_SPKI: pin, COMMERCIAL_DEMO_STATE: state,
+        ...(priceEvidence ? { PRICE_BROWSER_EVIDENCE: priceEvidence } : {}) },
     });
   } else {
     console.log(`One-time Cart access code: ${cartSecret}. Enter it on /cart within the 10-minute fixture window.`);

@@ -1,11 +1,15 @@
 package com.enterprise.fashion.ecommerce.pricing.adapter.out.persistence;
 
+import java.math.BigDecimal;
+import java.sql.Types;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence;
 import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePricePersistencePort;
 import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePriceOperationAuditPort;
 import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePriceAuthorizationPort.Action;
@@ -30,6 +34,97 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 public class PostgresBasePricePersistenceAdapter implements BasePricePersistencePort, BasePriceOperationAuditPort {
     private final JdbcClient jdbc;
     public PostgresBasePricePersistenceAdapter(JdbcClient jdbc) { this.jdbc = Objects.requireNonNull(jdbc); }
+
+    // Seek to the head in revision-key order and check equality after LIMIT. A plain equality
+    // can make PostgreSQL choose the Variant/predecessor index and filter an entire history.
+    static final String SEARCH_HEADS = """
+        SELECT q.ordinal,
+               (s.variant_reference IS NOT NULL)::int + (r.revision IS NOT NULL)::int
+                   + (a.operation_id IS NOT NULL)::int AS matched_rows,
+               s.variant_reference IS NULL AS missing,
+               a.operation_id, a.action,
+               CASE WHEN s.product_reference = q.product_ref AND r.product_reference = q.product_ref
+                    AND a.product_reference = q.product_ref AND a.variant_reference = q.variant_ref
+                    AND a.revision = r.revision AND r.currency = 'ZAR' AND r.insertion_transaction IS NOT NULL
+                    AND ((a.action = 'INITIALIZE' AND r.kind = 'ASSIGN' AND r.previous_revision IS NULL)
+                      OR (a.action = 'REPLACE' AND r.kind = 'ASSIGN' AND r.previous_revision IS NOT NULL)
+                      OR (a.action = 'WITHDRAW' AND r.kind = 'WITHDRAW' AND r.previous_revision IS NOT NULL))
+                    THEN true ELSE false END AS proven,
+               CASE WHEN r.kind = 'ASSIGN' AND r.currency = 'ZAR'
+                    AND r.amount > 0 AND r.amount < 1e30::numeric
+                    THEN CASE WHEN scale(trim_scale(r.amount)) <= 30
+                              THEN trim_scale(r.amount)::text END
+                    END AS bounded_amount
+          FROM unnest(CAST(:products AS text[]), CAST(:variants AS text[]))
+               WITH ORDINALITY AS q(product_ref, variant_ref, ordinal)
+          LEFT JOIN LATERAL (
+              SELECT variant_reference, product_reference, head_revision
+                FROM pricing.base_price_subject
+               WHERE variant_reference = q.variant_ref OFFSET 0
+          ) s ON TRUE
+          LEFT JOIN LATERAL (
+              SELECT revision, product_reference, previous_revision, kind, amount, currency, insertion_transaction
+                FROM pricing.base_price_revision
+               WHERE variant_reference = s.variant_reference AND revision >= s.head_revision COLLATE "C"
+               ORDER BY revision COLLATE "C" LIMIT 1
+          ) r ON r.revision = s.head_revision
+          LEFT JOIN LATERAL (
+              SELECT operation_id, action, product_reference, variant_reference, revision
+                FROM pricing.base_price_operation_audit
+               WHERE operation_id = CASE WHEN octet_length(r.revision) = 36
+                      AND r.revision ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                     THEN CAST(r.revision AS uuid) END OFFSET 0
+          ) a ON TRUE
+         ORDER BY q.ordinal
+        """;
+
+    @Override
+    public List<SearchHeadRow> readSearchHeads(List<Subject> subjects, long deadlineNanos) {
+        long remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+        if (subjects.isEmpty() || subjects.size() > SearchBasePriceEvidence.MAX_SUBJECTS
+                || remaining <= 1 || Thread.currentThread().isInterrupted()) return List.of();
+        if (!TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
+            throw new IllegalStateException("Pricing Search requires an owner read-only transaction");
+        }
+        long lifetime = Math.min(remaining, 500);
+        jdbc.sql("""
+                SELECT set_config('transaction_timeout', :lifetime, true),
+                       set_config('statement_timeout', :statement, true),
+                       set_config('lock_timeout', :lock, true)
+                """).param("lifetime", lifetime + "ms")
+                .param("statement", (lifetime - Math.max(1, lifetime / 10)) + "ms")
+                .param("lock", (lifetime / 2) + "ms")
+                .query((rs, row) -> true).single();
+        transaction(true);
+        remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+        if (remaining <= 1 || Thread.currentThread().isInterrupted()) return List.of();
+        jdbc.sql("""
+                SELECT set_config('statement_timeout', :statement, true),
+                       set_config('lock_timeout', :lock, true)
+                """).param("statement", (remaining - Math.max(1, remaining / 10)) + "ms")
+                .param("lock", (remaining / 2) + "ms")
+                .query((rs, row) -> true).single();
+        if (deadlineNanos - System.nanoTime() <= 0 || Thread.currentThread().isInterrupted()) return List.of();
+        return searchStatement(SEARCH_HEADS, subjects).query((rs, row) -> new SearchHeadRow(
+                rs.getInt("ordinal"), rs.getInt("matched_rows"), searchOutcome(rs))).list();
+    }
+
+    JdbcClient.StatementSpec searchStatement(String sql, List<Subject> subjects) {
+        return jdbc.sql(sql)
+                .param("products", subjects.stream().map(Subject::productReference).toArray(String[]::new), Types.ARRAY)
+                .param("variants", subjects.stream().map(Subject::variantReference).toArray(String[]::new), Types.ARRAY);
+    }
+
+    private static SearchBasePriceEvidence.Outcome searchOutcome(java.sql.ResultSet rs) throws java.sql.SQLException {
+        if (rs.getBoolean("missing")) return new SearchBasePriceEvidence.Missing();
+        if (!rs.getBoolean("proven")) return new SearchBasePriceEvidence.Unresolved();
+        var action = SearchBasePriceEvidence.Action.valueOf(rs.getString("action"));
+        var head = new SearchBasePriceEvidence.Head(rs.getObject("operation_id", UUID.class), action);
+        if (action == SearchBasePriceEvidence.Action.WITHDRAW) return new SearchBasePriceEvidence.Withdrawn(head);
+        String amount = rs.getString("bounded_amount");
+        return amount == null ? new SearchBasePriceEvidence.Unresolved()
+                : new SearchBasePriceEvidence.Current(new Money(new BigDecimal(amount), Currency.ZAR), head);
+    }
 
     @Override
     public void initialize(Subject subject, String revision, Money money) {
