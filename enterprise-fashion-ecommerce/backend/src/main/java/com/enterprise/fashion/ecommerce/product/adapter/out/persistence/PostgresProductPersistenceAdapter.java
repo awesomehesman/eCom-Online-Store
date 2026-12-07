@@ -3,6 +3,7 @@ package com.enterprise.fashion.ecommerce.product.adapter.out.persistence;
 import java.util.ArrayList;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.List;
 
 import com.enterprise.fashion.ecommerce.product.domain.model.ProductContent;
@@ -36,12 +37,34 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  */
 @Repository
 public class PostgresProductPersistenceAdapter implements ProductPersistencePort {
+    private static final java.util.regex.Pattern APPAREL_SIZE =
+            java.util.regex.Pattern.compile("XS|S|M|L|XL|XXL|XXXL");
+    private static final java.util.regex.Pattern FOOTWEAR_SIZE =
+            java.util.regex.Pattern.compile("(?:[3-9]|1[0-2])(?:\\.5)?|13");
+
     private final JdbcAggregateTemplate aggregates;
     private final JdbcClient jdbc;
 
     public PostgresProductPersistenceAdapter(JdbcAggregateTemplate aggregates, JdbcClient jdbc) {
         this.aggregates = Objects.requireNonNull(aggregates);
         this.jdbc = Objects.requireNonNull(jdbc);
+    }
+
+    @Override
+    public void lockSearchCoverageWitness() {
+        requireTransaction(false);
+        jdbc.sql("SELECT product.lock_search_coverage_witness()").query((rs, row) -> true).single();
+    }
+
+    @Override
+    public Optional<CoverageWitness> readSearchCoverageWitness() {
+        requireTransaction(true);
+        return jdbc.sql("""
+                SELECT incarnation, generation FROM product.search_coverage_witness
+                WHERE singleton AND generation >= 0 AND generation < 9223372036854775807
+                  AND incarnation <> '00000000-0000-0000-0000-000000000000'
+                """).query((row, number) -> new CoverageWitness(
+                        row.getObject("incarnation", UUID.class), row.getLong("generation"))).optional();
     }
 
     @Override
@@ -185,18 +208,19 @@ public class PostgresProductPersistenceAdapter implements ProductPersistencePort
     private List<ProductVariantRow> boundedSearchVariants(List<String> keys) {
         // Fetch at most 22 per owner. The sentinel carries no Variant facts and is never hydrated.
         return jdbc.sql("""
-                SELECT c.product_id, CASE WHEN v.position <= 21 THEN v.variant_id END AS variant_id,
+                SELECT c.product_id AS "productId", CASE WHEN v.position <= 21 THEN v.variant_id END AS "variantId",
                        CASE WHEN v.position <= 21 THEN v.family END AS family,
-                       CASE WHEN v.position <= 21 THEN v.attribute_standard_version END AS attribute_standard_version,
-                       CASE WHEN v.position <= 21 THEN v.size_applicable END AS size_applicable,
-                       CASE WHEN v.position <= 21 THEN v.colour_applicable END AS colour_applicable,
-                       CASE WHEN v.position <= 21 THEN v.size_code END AS size_code,
-                       CASE WHEN v.position <= 21 THEN v.colour_code END AS colour_code,
-                       NULL::text AS fit, NULL::text AS material
+                       CASE WHEN v.position <= 21 THEN v.attribute_standard_version END AS "attributeStandardVersion",
+                       CASE WHEN v.position <= 21 THEN v.size_applicable END AS "sizeApplicable",
+                       CASE WHEN v.position <= 21 THEN v.colour_applicable END AS "colourApplicable",
+                       CASE WHEN v.position <= 21 THEN v.size_code END AS "sizeCode",
+                       CASE WHEN v.position <= 21 THEN v.colour_code END AS "colourCode",
+                       CASE WHEN v.position <= 21 THEN v.fit END AS fit,
+                       CASE WHEN v.position <= 21 THEN v.material END AS material
                 FROM product.product c
                 CROSS JOIN LATERAL (
                     SELECT variant_id, family, attribute_standard_version, size_applicable, colour_applicable,
-                           size_code, colour_code, row_number() OVER () AS position
+                           size_code, colour_code, fit, material, row_number() OVER () AS position
                     FROM product.product_variant WHERE product_id = c.product_id
                     LIMIT 22
                 ) v
@@ -211,9 +235,15 @@ public class PostgresProductPersistenceAdapter implements ProductPersistencePort
             for (ProductVariantRow variant : variantRows) {
                 variants.add(restoreVariant(variant));
             }
-            Product restored = Product.reconstruct(new ProductId(row.productId()), new ProductFamily(row.family()),
-                    new ProductAttributeStandard(row.attributeStandardVersion()), required(row.sizeApplicable()),
-                    required(row.colourApplicable()), ProductLifecycle.valueOf(row.lifecycle()), variants);
+            var storedId = new ProductId(row.productId());
+            var family = new ProductFamily(row.family());
+            var standard = new ProductAttributeStandard(row.attributeStandardVersion());
+            var sizeApplicable = required(row.sizeApplicable());
+            var colourApplicable = required(row.colourApplicable());
+            var lifecycle = ProductLifecycle.valueOf(row.lifecycle());
+            if (!id.equals(storedId)) {
+                throw new IllegalArgumentException("Stored Product identity mismatch");
+            }
             var media = new ArrayList<ProductMedia>();
             for (ProductMediaRow item : mediaRows) {
                 if (item.presentationOrder() == null || item.presentationOrder() != media.size()) {
@@ -232,15 +262,10 @@ public class PostgresProductPersistenceAdapter implements ProductPersistencePort
                     throw new IllegalArgumentException("Missing stored representation revision");
                 }
                 // Unbackfilled pre-V5 structural rows remain loadable, never accepted or public.
-            } else {
-                restored = Product.reconstruct(restored.id(), restored.family(), restored.standard(),
-                        restored.sizeApplicable(), restored.colourApplicable(), restored.lifecycle(), restored.variants(),
-                        content, media, new ProductRevision(row.representationRevision()));
+                return Product.reconstruct(storedId, family, standard, sizeApplicable, colourApplicable, lifecycle, variants);
             }
-            if (!id.equals(restored.id())) {
-                throw new IllegalArgumentException("Stored Product identity mismatch");
-            }
-            return restored;
+            return Product.reconstruct(storedId, family, standard, sizeApplicable, colourApplicable, lifecycle,
+                    variants, content, media, new ProductRevision(row.representationRevision()));
         } catch (IllegalArgumentException | NullPointerException invalid) {
             // No invalid raw values or descriptive content in the outward diagnostic.
             throw new DataIntegrityViolationException("Invalid stored Product aggregate");
@@ -306,9 +331,9 @@ public class PostgresProductPersistenceAdapter implements ProductPersistencePort
         String size = row.sizeCode();
         if (size != null) {
             boolean canonical = family.equals(ProductFamily.APPAREL)
-                    ? size.matches("XS|S|M|L|XL|XXL|XXXL")
+                    ? APPAREL_SIZE.matcher(size).matches()
                     : family.equals(ProductFamily.FOOTWEAR)
-                        ? size.matches("(?:[3-9]|1[0-2])(?:\\.5)?|13") : "ONE_SIZE".equals(size);
+                        ? FOOTWEAR_SIZE.matcher(size).matches() : "ONE_SIZE".equals(size);
             if (!canonical) {
                 throw new IllegalArgumentException("Noncanonical stored Size");
             }

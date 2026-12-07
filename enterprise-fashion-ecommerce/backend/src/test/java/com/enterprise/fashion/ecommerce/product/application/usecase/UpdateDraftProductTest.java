@@ -67,6 +67,7 @@ class UpdateDraftProductTest {
         when(products.load(current.id())).thenReturn(Optional.of(current));
         rejected(UpdateDraftProduct.Reason.REVISION_CONFLICT, () -> commands.update(command(new ProductRevision("v1_" + "0".repeat(64)), List.of())));
         verify(products, org.mockito.Mockito.times(2)).load(current.id());
+        verify(products, org.mockito.Mockito.times(2)).lockSearchCoverageWitness();
         verifyNoMoreInteractions(products);
     }
 
@@ -77,6 +78,7 @@ class UpdateDraftProductTest {
         when(products.load(current.id())).thenReturn(Optional.of(persisted));
         rejected(UpdateDraftProduct.Reason.NOT_DRAFT, () -> commands.update(command(persisted.revision(), List.of())));
         verify(products).load(current.id());
+        verify(products).lockSearchCoverageWitness();
         verifyNoMoreInteractions(products);
     }
 

@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { join, resolve, extname } from 'node:path';
 import assert from 'node:assert/strict';
 
+const priceIntegrated = process.argv.includes('--price-integrated');
 const searchIntegrated = process.argv.includes('--search-integrated');
 const searchQualification = process.argv.includes('--search-qualification');
 const root = resolve(searchQualification ? 'dist/search-qualification/browser' : 'dist/storefront/browser');
@@ -114,7 +115,7 @@ chrome.stdio[4].on('data', chunk => {
       const data = message.params;
       if (message.method === 'Network.requestWillBeSent') {
         const url = new URL(data.request.url);
-        if (url.pathname === '/api/v1/search/products') integratedRequests.set(data.requestId, { url });
+        if (url.pathname === '/api/v1/search/products') integratedRequests.set(data.requestId, { url, method: data.request.method });
       } else if (message.method === 'Network.responseReceived') {
         const request = integratedRequests.get(data.requestId);
         if (request) request.response = data.response;
@@ -644,7 +645,7 @@ async function verifyIntegratedSearch() {
       await send('no result from the replacement');
       await waitFor(status + ".includes('No products match')");
     } else if (action === 'clear') {
-      await pushButton('Clear');
+      await pushButton('Reset All');
       assert.equal(await evaluate(field + '.value'), '');
     } else {
       await evaluate("document.querySelector('nav a').focus()");
@@ -701,7 +702,7 @@ async function verifyIntegratedSearch() {
     if (value === '') await key('Backspace', 'Backspace', 8);
     else await command('Input.insertText', { text: value }, session);
   };
-  const apply = async (criteria, code = 200, action = 'Apply') => {
+  const apply = async (criteria, code = 200, action = 'Apply Filters') => {
     const index = count();
     await pushButton(action);
     const response = await observe(index, code);
@@ -712,7 +713,7 @@ async function verifyIntegratedSearch() {
   const coats = Array.from({ length: 22 }, (_, index) => coat(index));
   const ids = response => response.body.items.map(product => product.productId);
 
-  await pushButton('Clear');
+  await pushButton('Reset All');
   assert.equal(await evaluate('document.activeElement.id'), 'product-search-query');
   for (const name of ['family', 'size', 'colour', 'sort']) {
     assert.ok(await evaluate(control(name) + '.labels[0].textContent.trim()'));
@@ -802,7 +803,7 @@ async function verifyIntegratedSearch() {
   const withoutSize = { q: 'filterqa7np', colour: 'BLACK', sort: 'name-asc' };
   await apply(withoutSize, 200, 'Remove size: Apparel M');
   await apply({ q: 'filterqa7np', sort: 'name-asc' }, 200, 'Remove colour: Black');
-  await pushButton('Clear');
+  await pushButton('Reset All');
   assert.equal(await evaluate('document.activeElement.id'), 'product-search-query');
   await choose('colour', 'BLACK');
   await apply({ colour: 'BLACK' });
@@ -814,16 +815,16 @@ async function verifyIntegratedSearch() {
 
   for (const action of ['filter', 'sort', 'clear']) {
     await unlink(join(state, 'search-held')).catch(error => { if (error.code !== 'ENOENT') throw error; });
-    await pushButton('Clear');
+    await pushButton('Reset All');
     await choose('family', 'Apparel');
     await choose('size', 'Apparel:M');
     await draft(action === 'sort' ? 'obsolete-sort' : 'obsolete-filter');
     const prior = count();
-    await pushButton('Apply');
+    await pushButton('Apply Filters');
     const trial = await waitState('search-held');
     assert.equal(count(), prior + 1);
     if (action === 'clear') {
-      await pushButton('Clear');
+      await pushButton('Reset All');
     } else {
       await draft('filterqa7np');
       if (action === 'filter') await choose('size', 'Apparel:XS');
@@ -838,7 +839,7 @@ async function verifyIntegratedSearch() {
     assert.deepEqual([await links(), await evaluate(status), await evaluate('document.activeElement.id')], beforeLate);
   }
 
-  await pushButton('Clear');
+  await pushButton('Reset All');
   await choose('family', 'Apparel');
   await choose('size', 'Apparel:M');
   for (const name of ['search-released', 'search-blocked', 'search-block-armed']) {
@@ -846,7 +847,7 @@ async function verifyIntegratedSearch() {
   }
   await signalDemo('block-search', 'search-block-armed');
   const busyIndex = count();
-  await pushButton('Apply');
+  await pushButton('Apply Filters');
   // The second browser connection supplies the other real worker while the UI request is pending.
   const secondWorker = evaluate("fetch('/api/v1/search/products?size=Apparel:M',"
     + "{credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',headers:{'Cache-Control':'no-store'}}).then(r=>r.status)");
@@ -948,6 +949,259 @@ async function verifyIntegratedSearch() {
 
 }
 
+async function verifyIntegratedPrice() {
+  const output = process.env.PRICE_BROWSER_EVIDENCE;
+  assert.ok(output && demoUrl);
+  const rows = ['scenario\tstatus\tobservations'];
+  const wireRows = ['scenario\tmethod\tparameters\tstatus\tproduct_ids\tissued_cursor_version'];
+  const state = process.env.COMMERCIAL_DEMO_STATE;
+  const prefix = 'price-fixture-';
+  const id = index => prefix + String(index).padStart(2, '0');
+  const range = (first, last) => Array.from({length: last - first + 1}, (_, index) => id(first + index));
+  const element = name => `document.getElementById('product-search-${name}')`;
+  const active = () => evaluate('document.activeElement.id');
+  const rendered = () => evaluate("Array.from(document.querySelectorAll('main ul a'), a => a.pathname.split('/').pop())");
+  const value = name => evaluate(element(name) + '.value');
+  const button = label => 'Array.from(document.querySelectorAll("main button")).find(b => b.textContent.trim() === ' + JSON.stringify(label) + ')';
+  const press = async label => {
+    await waitFor('!!' + button(label));
+    await evaluate(button(label) + '.focus()');
+    await key('Enter', 'Enter', 13);
+  };
+  const type = async (name, text) => {
+    await evaluate(element(name) + '.focus();' + element(name) + '.select()');
+    if (text) await command('Input.insertText', {text}, session);
+    else await key('Backspace', 'Backspace', 8);
+  };
+  const select = (name, selected) => evaluate(`(() => {
+    const control = ${element(name)};
+    control.value = ${JSON.stringify(selected)};
+    if (control.value !== ${JSON.stringify(selected)}) throw Error('Missing select value');
+    control.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  const viewport = () => evaluate('({width:innerWidth,height:innerHeight,scrollWidth:document.documentElement.scrollWidth})');
+  const screenshot = async name => {
+    const {data} = await command('Page.captureScreenshot', {}, session);
+    await writeFile(join(output, name + '.png'), Buffer.from(data, 'base64'));
+  };
+  const version = cursor => cursor ? Buffer.from(cursor, 'base64url')[0] : '';
+  const request = async (scenario, action, parameters, expected, status = 200) => {
+    const index = integratedRequests.size;
+    await action();
+    const deadline = performance.now() + 10000;
+    let entry;
+    do {
+      entry = [...integratedRequests.entries()][index];
+      if (entry?.[1].response && entry[1].complete) break;
+      assert.ok(performance.now() < deadline, 'HTTP observation timed out');
+      await delay(20);
+    } while (true);
+    const [requestId, observed] = entry;
+    const wire = await command('Network.getResponseBody', {requestId}, session);
+    const body = JSON.parse(wire.body);
+    const ids = body.items?.map(item => item.productId) ?? [];
+    const actual = [...observed.url.searchParams.entries()];
+    wireRows.push([scenario, observed.method, JSON.stringify(actual.map(([k,v]) =>
+      [k, k === 'cursor' ? 'v' + version(v) + ' (redacted)' : v])), observed.response.status,
+      ids.join(','), version(body.nextCursor)].join('\t'));
+    assert.equal(observed.method, 'GET');
+    assert.equal(observed.response.status, status);
+    for (const [name, expectedValue] of Object.entries(parameters)) {
+      assert.deepEqual(observed.url.searchParams.getAll(name), expectedValue === null ? [] : [expectedValue]);
+    }
+    const price = observed.url.searchParams.has('minPrice') || observed.url.searchParams.has('maxPrice');
+    assert.deepEqual(observed.url.searchParams.getAll('currency'), price ? ['ZAR'] : []);
+    assert.deepEqual(ids, expected);
+    if (status === 200) {
+      await waitFor(`JSON.stringify(Array.from(document.querySelectorAll('main ul a'),a=>a.pathname.split('/').pop())) === ${JSON.stringify(JSON.stringify(ids))}`);
+      assert.deepEqual(await rendered(), ids);
+    }
+    return body;
+  };
+  const apply = () => press('Apply Filters');
+  const reset = () => press('Reset All');
+  const run = async (scenario, work) => {
+    try {
+      const evidence = await work();
+      rows.push([scenario, 'PASS', JSON.stringify(evidence)].join('\t'));
+    } catch (error) {
+      rows.push([scenario, 'FAIL', JSON.stringify(error.message)].join('\t'));
+      throw error;
+    } finally {
+      for (const [file, content] of [['browser-results.tsv', rows], ['http-observations.tsv', wireRows],
+        ['browser-console.log', browserDiagnostics]]) {
+        await writeFile(join(output, file), content.join('\n') + '\n');
+      }
+    }
+  };
+  const invalid = async (min, max, focus) => {
+    await type('min-price', min); await type('max-price', max);
+    const count = integratedRequests.size;
+    await apply();
+    const actual = await active();
+    assert.equal(actual, 'product-search-' + focus);
+    assert.equal(integratedRequests.size, count);
+    return {focused:actual, requests:integratedRequests.size - count,
+      message:await evaluate("document.getElementById('price-feedback').textContent")};
+  };
+  const toggle = async (commandFile, acknowledgement) => {
+    await writeFile(join(state, commandFile), '');
+    const deadline = performance.now() + 5000;
+    while (!(await stat(join(state, acknowledgement)).catch(() => null))) {
+      assert.ok(performance.now() < deadline, 'Pricing fixture did not acknowledge ' + commandFile);
+      await delay(20);
+    }
+  };
+
+  const browser = await command('Browser.getVersion');
+  rows.push(['environment', 'OBSERVED', JSON.stringify(browser)].join('\t'));
+  const size = (width,height) => command('Emulation.setDeviceMetricsOverride',
+    {width,height,deviceScaleFactor:1,mobile:false}, session);
+  await size(1280, 900);
+  await command('Page.navigate', {url: base + '/search'}, session);
+  await ready('Search products');
+  await run('B01', async () => {
+    assert.equal(await evaluate(element('min-price') + '.labels[0].textContent'), 'Minimum price (R)');
+    assert.equal(await evaluate(element('max-price') + '.labels[0].textContent'), 'Maximum price (R)');
+    await screenshot('desktop');
+    return viewport();
+  });
+  await size(320, 740);
+  await run('B02', async () => {
+    assert.equal((await viewport()).width, 320);
+    await screenshot('mobile-320');
+    return viewport();
+  });
+  await run('B03', async () => {
+    const dimensions = await viewport();
+    assert.ok(dimensions.scrollWidth <= dimensions.width);
+    return dimensions;
+  });
+  await run('B04', async () => {
+    await evaluate(element('sort') + '.focus()');
+    await key('Tab', 'Tab', 9);
+    const first = await active();
+    const outline = await evaluate('getComputedStyle(document.activeElement).outlineStyle');
+    assert.equal(first, 'product-search-min-price');
+    assert.equal(outline, 'solid');
+    await key('Tab', 'Tab', 9);
+    const second = await active();
+    assert.equal(second, 'product-search-max-price');
+    return {first, second, outline};
+  });
+  await run('B05', () => invalid('01', '', 'min-price'));
+  await run('B06', () => invalid('', '1e2', 'max-price'));
+  await run('B07', () => invalid('26', '25', 'min-price'));
+  await run('B08', async () => {
+    await type('min-price','80'); await type('max-price','');
+    await request('B08', apply, {minPrice:'80',maxPrice:null}, [id(1)]);
+    return rendered();
+  });
+  await run('B09', async () => {
+    await type('min-price',''); await type('max-price','20');
+    await request('B09', apply, {minPrice:null,maxPrice:'20'}, [id(2)]);
+    return rendered();
+  });
+  const matching = [id(0), id(1), ...range(3,21)];
+  let cursor;
+  await run('B10', async () => {
+    await type('min-price','25.00'); await type('max-price','25');
+    const page = await request('B10', apply, {minPrice:'25',maxPrice:'25'}, matching.slice(0,20));
+    cursor = page.nextCursor;
+    return rendered();
+  });
+  await run('B17', async () => {
+    assert.equal(version(cursor), 3);
+    const next = await request('B17', () => press('Show next products'),
+      {minPrice:'25',maxPrice:'25',cursor}, matching.slice(20));
+    assert.equal(next.nextCursor, null);
+    return {requestCursorVersion:version(cursor), rendered:await rendered(), nextCursor:next.nextCursor};
+  });
+  await run('B11', async () => {
+    await type('query','pricebrowser'); await select('family','Apparel'); await select('size','Apparel:M');
+    await select('colour','BLACK');
+    await request('B11', apply, {q:'pricebrowser',size:'Apparel:M',colour:'BLACK',minPrice:'25',maxPrice:'25'}, [id(0)]);
+    return rendered();
+  });
+  await run('B12', async () => {
+    assert.deepEqual(await rendered(), [id(0)]);
+    return {rendered:await rendered(), splitVariant:id(1)};
+  });
+  await run('B13', async () => {
+    const page = await request('B13', resetAndApply, {q:'pricebrowser',minPrice:'25'}, matching.slice(0,20));
+    assert.equal(version(page.nextCursor), 3);
+    const next = await request('B13', () => press('Show next products'),
+      {q:'pricebrowser',minPrice:'25',cursor:page.nextCursor}, matching.slice(20));
+    assert.equal(next.nextCursor, null);
+    async function resetAndApply() {
+      await reset(); await type('query','pricebrowser'); await type('min-price','25'); await apply();
+    }
+    return {allPricesMatched:page.items.concat(next.items).map(item => item.productId)};
+  });
+  await run('B14', async () => {
+    await type('min-price','25.00');
+    await request('B14', () => press('Remove min price: R25'), {q:'pricebrowser',minPrice:null}, range(0,19));
+    assert.equal(await value('min-price'), '');
+    return {draft:await value('min-price'),rendered:await rendered()};
+  });
+  await run('B15', async () => {
+    await type('min-price','80');
+    await request('B15', apply, {minPrice:'80'}, [id(1)]);
+    await type('min-price','75');
+    await request('B15', () => press('Remove min price: R80'), {minPrice:null}, range(0,19));
+    assert.equal(await value('min-price'), '75');
+    return {draft:await value('min-price'),rendered:await rendered()};
+  });
+  await run('B16', async () => {
+    const count = integratedRequests.size;
+    await reset();
+    assert.equal(await value('query'), '');
+    assert.equal(await value('min-price'), '');
+    assert.equal(await value('max-price'), '');
+    assert.deepEqual(await rendered(), []);
+    assert.equal(integratedRequests.size, count);
+    return {query:await value('query'), min:await value('min-price'), max:await value('max-price'), focused:await active()};
+  });
+  await run('B18', async () => {
+    await toggle('price-unavailable','price-unavailable-set');
+    await type('min-price','80');
+    const problem = await request('B18', apply, {minPrice:'80'}, [], 503);
+    assert.equal(problem.code,'SEARCH_UNAVAILABLE');
+    await waitFor("document.getElementById('search-feedback').textContent.includes('temporarily unavailable')");
+    const message = await evaluate("document.getElementById('search-feedback').textContent");
+    await toggle('price-recover','price-recovered');
+    await request('B18', () => press('Try Search again'), {minPrice:'80'}, [id(1)]);
+    return {message, rendered:await rendered()};
+  });
+  await run('B19', async () => {
+    await evaluate("document.querySelector('main ul a').focus()");
+    await key('Enter','Enter',13);
+    await ready('Price Coat 01');
+    assert.equal(await evaluate('location.pathname'), '/products/' + id(1));
+    return {path:await evaluate('location.pathname'), focused:await active()};
+  });
+  await run('B20', async () => {
+    await command('Page.navigate', {url: base + '/search'}, session);
+    await ready('Search products');
+    await type('query','pricebrowser');
+    const page = await request('B20', apply, {q:'pricebrowser',minPrice:null,maxPrice:null}, range(0,19));
+    assert.equal(version(page.nextCursor), 1);
+    const last = await request('B20', () => press('Show next products'),
+      {q:'pricebrowser',minPrice:null,maxPrice:null,cursor:page.nextCursor},
+      [...range(20,21), prefix + 'missing', prefix + 'withdrawn']);
+    assert.equal(last.nextCursor, null);
+    return {rendered:await rendered(), cursorVersion:version(page.nextCursor)};
+  });
+  await run('B21', async () => {
+    const unexpected = browserDiagnostics.filter(line => {
+      const event = JSON.parse(line);
+      return event.exceptionDetails || event.type === 'error' || event.type === 'assert';
+    });
+    assert.deepEqual(unexpected, []);
+    return {consoleEvents:browserDiagnostics.length, unexpected:unexpected.length};
+  });
+}
+
 try {
   const { targetId } = await command('Target.createTarget', { url: 'about:blank' });
   ({ sessionId: session } = await command('Target.attachToTarget', { targetId, flatten: true }));
@@ -957,7 +1211,9 @@ try {
     await command('Runtime.enable', {}, session);
   }
   await command('Page.navigate', { url: base }, session);
-  if (searchIntegrated) {
+  if (priceIntegrated) {
+    await verifyIntegratedPrice();
+  } else if (searchIntegrated) {
     await verifyIntegratedSearch();
   } else if (searchQualification) {
     assert.equal(demoUrl, undefined);

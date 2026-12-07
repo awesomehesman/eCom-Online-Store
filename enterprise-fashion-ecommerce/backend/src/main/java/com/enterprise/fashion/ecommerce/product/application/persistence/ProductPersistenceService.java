@@ -34,7 +34,10 @@ public final class ProductPersistenceService {
     public void create(Product product) {
         Objects.requireNonNull(product);
         requireOwnBoundary();
-        writes.executeWithoutResult(status -> persistence.create(product));
+        writes.executeWithoutResult(status -> {
+            persistence.lockSearchCoverageWitness();
+            persistence.create(product);
+        });
     }
 
     public Optional<Product> load(ProductId id) {

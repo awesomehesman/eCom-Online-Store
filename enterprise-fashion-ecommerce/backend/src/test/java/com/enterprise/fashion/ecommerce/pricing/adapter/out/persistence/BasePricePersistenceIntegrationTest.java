@@ -57,7 +57,7 @@ class BasePricePersistenceIntegrationTest {
     void allMigrationsValidateAndExactMoneyRoundTripsWithoutProductIntegration() {
         flyway.validate();
         assertThat(flyway.info().applied()).extracting(migration -> migration.getVersion().getVersion())
-                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29");
+                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "29.1");
         assertThat(flyway.info().pending()).isEmpty();
         var s = subject();
         var amount = money("123456789012345678901234567890.123456789012345678901234567890");
