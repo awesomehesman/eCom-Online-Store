@@ -1,8 +1,11 @@
 package com.enterprise.fashion.ecommerce.product.application.usecase;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -12,10 +15,13 @@ import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import com.enterprise.fashion.ecommerce.product.application.evidence.ProductPublicationEvidence.Availability;
+import com.enterprise.fashion.ecommerce.product.application.evidence.ProductPublicationEvidence.MediaSubject;
 import com.enterprise.fashion.ecommerce.product.application.evidence.ProductPublicationEvidence.Snapshot;
 import com.enterprise.fashion.ecommerce.product.application.port.out.ProductPersistencePort;
+import com.enterprise.fashion.ecommerce.product.application.port.out.ProductPersistencePort.CoverageWitness;
 import com.enterprise.fashion.ecommerce.product.application.port.out.ProductPublicationOperationStore;
 import com.enterprise.fashion.ecommerce.product.application.port.out.ProductPublicationOperationStore.Action;
+import com.enterprise.fashion.ecommerce.product.application.port.out.ProductPublicationOperationStore.BindingKey;
 import com.enterprise.fashion.ecommerce.product.application.port.out.ProductPublicationOperationStore.Entry;
 import com.enterprise.fashion.ecommerce.product.application.port.out.ProductPublicationOperationStore.PublicationState;
 import com.enterprise.fashion.ecommerce.product.application.port.out.ProductPublicationOperationStore.RightsAcceptanceRef;
@@ -128,6 +134,7 @@ public final class ProductPublicationOperations {
         requireOwnTransaction();
         try {
             return Objects.requireNonNull(transactions.execute(status -> {
+                products.lockSearchCoverageWitness();
                 Scope scope = command.scope();
                 PublicationState state = store.lock(scope.product()).orElse(null);
                 if (state == null) return Mutation.DENIED;
@@ -248,6 +255,61 @@ public final class ProductPublicationOperations {
     public Optional<List<ReadSearchableProducts.ProductDescription>> readSearchableProducts(
             BooleanSupplier configureBudget, BooleanSupplier withinBudget, Predicate<List<ProductId>> descriptionsFit,
             boolean includeVariants) {
+        return readSearchSnapshot(configureBudget, withinBudget, descriptionsFit, includeVariants, false)
+                .map(SearchSnapshot::products);
+    }
+
+    private record SearchSnapshot(List<ReadSearchableProducts.ProductDescription> products, CoverageWitness witness) { }
+
+    public static final class PriceSearchObservation {
+        private final ProductPublicationOperations owner;
+        private final UUID request;
+        private final long deadline;
+        private final SearchSnapshot snapshot;
+
+        private PriceSearchObservation(ProductPublicationOperations owner, UUID request, long deadline,
+                SearchSnapshot snapshot) {
+            this.owner = owner;
+            this.request = request;
+            this.deadline = deadline;
+            this.snapshot = snapshot;
+        }
+
+        public List<ReadSearchableProducts.ProductDescription> products() {
+            return snapshot.products();
+        }
+    }
+
+    public Optional<PriceSearchObservation> observePriceSearch(UUID request, long deadline, BooleanSupplier configureBudget,
+            BooleanSupplier withinBudget, Predicate<List<ProductId>> descriptionsFit) {
+        Objects.requireNonNull(request);
+        return readSearchSnapshot(configureBudget, withinBudget, descriptionsFit, true, true)
+                .map(snapshot -> new PriceSearchObservation(this, request, deadline, snapshot));
+    }
+
+    public boolean verifyPriceSearch(PriceSearchObservation observed, UUID request, long deadline,
+            BooleanSupplier configureBudget, BooleanSupplier withinBudget) {
+        requireOwnTransaction();
+        if (observed == null || observed.owner != this || !observed.request.equals(request)
+                || observed.deadline != deadline || !withinBudget.getAsBoolean()) {
+            return false;
+        }
+        try {
+            return Boolean.TRUE.equals(transactions.execute(status -> status.isNewTransaction()
+                    && TransactionSynchronizationManager.isActualTransactionActive()
+                    && configureBudget.getAsBoolean()
+                    && products.readSearchCoverageWitness().filter(observed.snapshot.witness()::equals).isPresent()
+                    && withinBudget.getAsBoolean()));
+        } catch (TransactionException | DataAccessResourceFailureException uncertainCleanup) {
+            throw new ReadSearchableProducts.CleanupUnconfirmed();
+        } catch (DataAccessException unavailable) {
+            return false;
+        }
+    }
+
+    private Optional<SearchSnapshot> readSearchSnapshot(BooleanSupplier configureBudget, BooleanSupplier withinBudget,
+            Predicate<List<ProductId>> descriptionsFit, boolean includeVariants,
+            boolean withCoverageWitness) {
         requireOwnTransaction();
         try {
             return Objects.requireNonNull(transactions.execute(status -> {
@@ -257,6 +319,11 @@ public final class ProductPublicationOperations {
                     throw new IllegalStateException("Search requires the Product repeatable-read boundary");
                 }
                 if (!configureBudget.getAsBoolean()) return Optional.empty();
+                CoverageWitness witness = null;
+                if (withCoverageWitness) {
+                    witness = products.readSearchCoverageWitness().orElse(null);
+                    if (witness == null) return Optional.empty();
+                }
                 var candidates = new ArrayList<ProductId>(100);
                 for (int limit : new int[] {25, 25, 25, 26}) {
                     if (!withinBudget.getAsBoolean()) return Optional.empty();
@@ -274,6 +341,13 @@ public final class ProductPublicationOperations {
                 if (batch.isEmpty()) return Optional.empty();
                 var aggregates = batch.orElseThrow();
                 if (!aggregates.stream().map(Product::id).toList().equals(candidates)) return Optional.empty();
+
+                // Batch visibility authorization - replaces per-product loop with batch queries
+                if (!withinBudget.getAsBoolean()) return Optional.empty();
+                var batchResult = batchVisibility(aggregates, includeVariants, withinBudget);
+                if (batchResult.isEmpty()) return Optional.empty();
+                var visibilityMap = batchResult.orElseThrow();
+
                 var visible = new ArrayList<ReadSearchableProducts.ProductDescription>();
                 for (Product candidate : aggregates) {
                     if (!withinBudget.getAsBoolean()) return Optional.empty();
@@ -282,12 +356,17 @@ public final class ProductPublicationOperations {
                             + content.description().codePointCount(0, content.description().length()) > 10_000) {
                         return Optional.empty();
                     }
-                    switch (visibility(candidate, includeVariants).outcome()) {
+                    Visibility vis = visibilityMap.get(candidate.id());
+                    if (vis == null) {
+                        // Should not happen - all products should have visibility result
+                        return Optional.empty();
+                    }
+                    switch (vis.outcome()) {
                         case VISIBLE -> visible.add(new ReadSearchableProducts.ProductDescription(
                                 candidate.id().value(), content.name(), content.description(),
                                 includeVariants ? candidate.variants().stream().map(variant -> {
                                     var config = variant.configuration();
-                                    return new ReadSearchableProducts.VariantAttributes(config.family().value(),
+                                    return new ReadSearchableProducts.VariantAttributes(variant.id().value(), config.family().value(),
                                             config.size() == null ? null : config.size().code(),
                                             config.colour() == null ? null : config.colour().code(),
                                             config.sizeApplicable(), config.colourApplicable());
@@ -297,7 +376,7 @@ public final class ProductPublicationOperations {
                         case ERROR -> throw new IllegalStateException("Product visibility failed");
                     }
                 }
-                return withinBudget.getAsBoolean() ? Optional.of(List.copyOf(visible)) : Optional.empty();
+                return withinBudget.getAsBoolean() ? Optional.of(new SearchSnapshot(List.copyOf(visible), witness)) : Optional.empty();
             }));
         } catch (TransactionException uncertainCompletion) {
             throw new ReadSearchableProducts.CleanupUnconfirmed();
@@ -306,6 +385,200 @@ public final class ProductPublicationOperations {
         } catch (DataAccessException unavailable) {
             return Optional.empty();
         }
+    }
+
+    /**
+     * Batch visibility authorization for search path performance.
+     * Replaces O(N) database queries with O(1) batch queries regardless of product count.
+     *
+     * Phase A: Lock all products and fetch publication states in one query
+     * Phase B: Fetch all PUBLISH entries in one query
+     * Phase C: Fetch all acceptance entries in one query
+     * Phase D: Check all invalidations in one query
+     * Phase E: Batch evidence withdrawal checks (security, rights, bindings)
+     *
+     * Returns empty if any phase encounters an error that should abort the search.
+     */
+    private Optional<Map<ProductId, Visibility>> batchVisibility(List<Product> aggregates, boolean reuseSnapshot,
+            BooleanSupplier withinBudget) {
+        if (aggregates.isEmpty()) return Optional.of(Map.of());
+
+        var result = new LinkedHashMap<ProductId, Visibility>();
+        var productIds = aggregates.stream().map(Product::id).toList();
+
+        // Phase A: Lock all products at once and get their publication states
+        if (!withinBudget.getAsBoolean()) return Optional.empty();
+        Map<ProductId, PublicationState> states = store.lockAll(productIds);
+
+        // Build scopes for published products only
+        var scopes = new ArrayList<Scope>();
+        var scopeToProduct = new HashMap<Scope, Product>();
+        for (Product product : aggregates) {
+            PublicationState state = states.get(product.id());
+            if (state == null) {
+                result.put(product.id(), new Visibility(ProductVisibilityReadiness.NOT_FOUND));
+                continue;
+            }
+            if (product.lifecycle() != ProductLifecycle.PUBLISHED) {
+                result.put(product.id(), new Visibility(ProductVisibilityReadiness.NOT_VISIBLE));
+                continue;
+            }
+            Scope scope = new Scope(product.id(), product.revision());
+            scopes.add(scope);
+            scopeToProduct.put(scope, product);
+        }
+
+        if (scopes.isEmpty()) return Optional.of(result);
+        if (!withinBudget.getAsBoolean()) return Optional.empty();
+
+        // Phase B: Fetch all PUBLISH entries in one query
+        Map<ProductId, Entry> publishEntries = store.findAllPublished(scopes, states);
+
+        // Identify which products need acceptance lookup
+        var targetOperationIds = new HashSet<UUID>();
+        for (Entry entry : publishEntries.values()) {
+            targetOperationIds.add(entry.target());
+        }
+
+        if (!withinBudget.getAsBoolean()) return Optional.empty();
+
+        // Phase C: Fetch all acceptance entries in one query
+        Map<UUID, Entry> acceptanceEntries = store.operationsAll(targetOperationIds);
+
+        // Identify acceptance IDs to check for invalidation
+        var acceptanceIds = new HashSet<UUID>();
+        for (Entry acceptance : acceptanceEntries.values()) {
+            acceptanceIds.add(acceptance.operation());
+        }
+
+        if (!withinBudget.getAsBoolean()) return Optional.empty();
+
+        // Phase D: Check all invalidations in one query
+        Set<UUID> invalidatedAcceptances = store.invalidatedAll(acceptanceIds);
+
+        // Collect all evidence IDs for batch withdrawal checks
+        var allSecurityEvidenceIds = new HashSet<UUID>();
+        var allRightsEvidenceIds = new HashSet<UUID>();
+        var allAssociationEvidenceIds = new HashSet<UUID>();
+        var productEvidenceMap = new HashMap<Scope, Snapshot>();
+
+        for (Scope scope : scopes) {
+            Product product = scopeToProduct.get(scope);
+            Entry provenance = publishEntries.get(product.id());
+            if (provenance == null) {
+                result.put(product.id(), new Visibility(ProductVisibilityReadiness.EVIDENCE_UNCONFIRMED));
+                continue;
+            }
+            Entry acceptance = acceptanceEntries.get(provenance.target());
+            if (acceptance == null) {
+                result.put(product.id(), new Visibility(ProductVisibilityReadiness.EVIDENCE_UNCONFIRMED));
+                continue;
+            }
+            if (invalidatedAcceptances.contains(acceptance.operation())) {
+                result.put(product.id(), new Visibility(ProductVisibilityReadiness.NOT_VISIBLE));
+                continue;
+            }
+            Snapshot evidence = acceptance.evidence();
+            PublicationState state = states.get(product.id());
+            if (!complete(product, evidence, ProductLifecycle.PUBLISHED, state.acceptanceEpoch())) {
+                result.put(product.id(), new Visibility(ProductVisibilityReadiness.AUTHORITY_UNAVAILABLE));
+                continue;
+            }
+            productEvidenceMap.put(scope, evidence);
+
+            // Collect evidence IDs for batch withdrawal check
+            for (var security : evidence.securityChecks()) {
+                allSecurityEvidenceIds.add(security.evidenceId());
+            }
+            for (var rights : evidence.usageRightsAcceptances()) {
+                allRightsEvidenceIds.add(rights.evidenceId());
+            }
+            for (var association : evidence.associationAcceptances()) {
+                allAssociationEvidenceIds.add(association.evidenceId());
+            }
+        }
+
+        if (!withinBudget.getAsBoolean()) return Optional.empty();
+
+        // Phase E: Batch evidence withdrawal checks
+        Set<UUID> withdrawnSecurityEvidence = store.supportingEvidenceWithdrawnAll(allSecurityEvidenceIds);
+        Set<UUID> withdrawnRightsEvidence = store.usageRightsWithdrawnAll(allRightsEvidenceIds);
+
+        // Build binding keys for batch bound media check
+        var allBindings = new ArrayList<BindingKey>();
+        var subjectsByBinding = new HashMap<BindingKey, MediaSubject>();
+        for (var entry : productEvidenceMap.entrySet()) {
+            Scope scope = entry.getKey();
+            Snapshot evidence = entry.getValue();
+            for (var association : evidence.associationAcceptances()) {
+                MediaSubject subject = association.subject();
+                BindingKey key = new BindingKey(scope.product(), scope.revision(), subject.mediaAssociationId());
+                allBindings.add(key);
+                subjectsByBinding.put(key, subject);
+            }
+        }
+
+        if (!withinBudget.getAsBoolean()) return Optional.empty();
+
+        Set<BindingKey> boundBindings = store.boundMediaAll(allBindings, subjectsByBinding);
+
+        // Build withdrawn association evidence (need batch check for association evidence)
+        Set<UUID> withdrawnAssociationEvidence = store.supportingEvidenceWithdrawnAll(allAssociationEvidenceIds);
+
+        // Final pass: compute visibility for each product
+        for (var entry : productEvidenceMap.entrySet()) {
+            Scope scope = entry.getKey();
+            ProductId productId = scope.product();
+            Snapshot evidence = entry.getValue();
+            Product product = scopeToProduct.get(scope);
+            PublicationState state = states.get(productId);
+
+            // Compute current media using batch-fetched withdrawal data
+            var eligibleMedia = currentMediaBatch(scope, product, evidence,
+                    withdrawnSecurityEvidence, withdrawnRightsEvidence, withdrawnAssociationEvidence, boundBindings);
+
+            if (eligibleMedia.stream().noneMatch(media -> media.variantId() == null)) {
+                result.put(productId, new Visibility(ProductVisibilityReadiness.NOT_VISIBLE));
+                continue;
+            }
+            result.put(productId, new Visibility(ProductVisibilityReadiness.VISIBLE, eligibleMedia,
+                    new VisibilityEpoch(state.generation(), state.acceptanceEpoch())));
+        }
+
+        return Optional.of(result);
+    }
+
+    /**
+     * Compute current media using pre-fetched batch withdrawal data.
+     * This is the batch-optimized version of currentMedia().
+     */
+    private List<ProductMedia> currentMediaBatch(Scope scope, Product product, Snapshot evidence,
+            Set<UUID> withdrawnSecurityEvidence, Set<UUID> withdrawnRightsEvidence,
+            Set<UUID> withdrawnAssociationEvidence, Set<BindingKey> boundBindings) {
+        var withdrawnChecks = new HashSet<String>();
+        for (var security : evidence.securityChecks()) {
+            if (withdrawnSecurityEvidence.contains(security.evidenceId())) {
+                withdrawnChecks.add(security.subject().mediaAssociationId());
+            }
+        }
+        var withdrawnRights = new HashSet<String>();
+        for (var rights : evidence.usageRightsAcceptances()) {
+            if (withdrawnRightsEvidence.contains(rights.evidenceId())) {
+                withdrawnRights.add(rights.subject().mediaAssociationId());
+            }
+        }
+        var currentAssociations = new HashSet<String>();
+        for (var association : evidence.associationAcceptances()) {
+            var subject = association.subject();
+            BindingKey key = new BindingKey(scope.product(), scope.revision(), subject.mediaAssociationId());
+            if (!withdrawnChecks.contains(subject.mediaAssociationId())
+                    && !withdrawnRights.contains(subject.mediaAssociationId())
+                    && boundBindings.contains(key)
+                    && !withdrawnAssociationEvidence.contains(association.evidenceId())) {
+                currentAssociations.add(subject.mediaAssociationId());
+            }
+        }
+        return product.media().stream().filter(media -> currentAssociations.contains(media.id())).toList();
     }
 
     private Visibility visibility(Product expected) {

@@ -161,6 +161,8 @@ class BindProductImageAssociationTest {
     }
 
     private static final class ProductSource implements ProductPersistencePort {
+        @Override public void lockSearchCoverageWitness() { }
+        @Override public Optional<CoverageWitness> readSearchCoverageWitness() { return Optional.empty(); }
         private final Product product;
         private ProductSource(Product product) { this.product = product; }
         @Override public void create(Product ignored) { throw new UnsupportedOperationException(); }

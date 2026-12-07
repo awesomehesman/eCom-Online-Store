@@ -1,6 +1,7 @@
 package com.enterprise.fashion.ecommerce.product.application.port.out;
 
 import java.util.Optional;
+import java.util.UUID;
 import java.util.List;
 
 import com.enterprise.fashion.ecommerce.product.domain.model.Product;
@@ -15,6 +16,23 @@ import com.enterprise.fashion.ecommerce.product.domain.model.ProductRevision;
  * the owning application service must roll back failed creation rather than commit it.
  */
 public interface ProductPersistencePort {
+    /** Acquire the Product coverage write lock before any Product row locks in this transaction. */
+    void lockSearchCoverageWitness();
+
+    record CoverageWitness(UUID incarnation, long generation) {
+        public CoverageWitness {
+            if (incarnation == null || incarnation.equals(new UUID(0, 0))
+                    || generation < 0 || generation == Long.MAX_VALUE) {
+                throw new IllegalArgumentException("Invalid Product search coverage witness");
+            }
+        }
+
+        @Override public String toString() { return "CoverageWitness[redacted]"; }
+    }
+
+    /** Read the Product-owned witness in the caller's owner transaction, without taking a write lock. */
+    Optional<CoverageWitness> readSearchCoverageWitness();
+
     /** Atomically inserts the aggregate; existing identities are conflicts, never overwritten. */
     void create(Product product);
 

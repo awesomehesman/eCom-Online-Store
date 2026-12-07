@@ -19,7 +19,7 @@ import org.springframework.web.servlet.function.ServerResponse;
 /** Registered explicitly by isolated runtime composition. */
 public final class StorefrontSearchController {
     public static final String PATH = "/api/v1/search/products";
-    private static final java.util.Set<String> PARAMETERS = java.util.Set.of("q", "size", "colour", "sort", "pageSize", "cursor");
+    private static final java.util.Set<String> PARAMETERS = java.util.Set.of("q", "size", "colour", "sort", "pageSize", "cursor", "minPrice", "maxPrice", "currency");
     private final SearchStorefrontProducts search;
     private final ObjectMapper json;
     private final SearchAdmissionControl admission = new SearchAdmissionControl();
@@ -82,7 +82,8 @@ public final class StorefrontSearchController {
             return invalid(correlation);
         }
         return switch (search.search(parameters.get("q"), parameters.get("size"), parameters.get("colour"),
-                parameters.get("sort"), pageSize, parameters.get("cursor"), deadline)) {
+                parameters.get("sort"), parameters.get("minPrice"), parameters.get("maxPrice"),
+                parameters.get("currency"), pageSize, parameters.get("cursor"), deadline)) {
             case SearchStorefrontProducts.Page page -> page(page, deadline, correlation);
             case SearchStorefrontProducts.Failure failure -> switch (failure) {
                 case INVALID -> invalid(correlation);
@@ -95,7 +96,9 @@ public final class StorefrontSearchController {
 
     private ServerResponse page(SearchStorefrontProducts.Page page, long deadline, String correlation) {
         try {
+            long started = System.nanoTime();
             byte[] encoded = json.writeValueAsBytes(page);
+            search.measure(SearchStorefrontProducts.Phase.ENCODING, started);
             if (encoded.length > 64 * 1024 || deadline - System.nanoTime() <= 0) return unavailable(correlation);
             return response(200, correlation).contentType(MediaType.APPLICATION_JSON).body(encoded);
         } catch (JsonProcessingException failed) {

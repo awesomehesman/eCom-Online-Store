@@ -1,0 +1,274 @@
+openapi: 3.1.0
+info:
+  title: Controlled Storefront Price Filtering Contract Amendment
+  version: 1.2.2
+  description: Approved for controlled PRICE-01 implementation. Search v1.1.0 remains the executable wire contract until controlled Price acceptance and cutover.
+  x-status: Approved
+  x-authoritative: false
+  x-owner: Search
+  x-controlled-adoption:
+    disposition: Founder approval in applicable accountable capacities
+    date: '2026-12-06'
+    approved: PRICE-D01 through PRICE-D07
+    deferred: PRICE-D08
+    reviewed-refinement-sha256: 60b7d97a64f3a79d438b14872e042df410f2a05454c0f74c698b912232867102
+externalDocs:
+  description: Ownership, matching, controlled bounds and acceptance
+  url: controlled-storefront-price-filtering-contract.md
+paths:
+  /api/v1/search/products:
+    get:
+      operationId: searchStorefrontProducts
+      summary: Search currently eligible Products
+      description: >-
+        Safe anonymous retrieval without session creation or renewal. Reject duplicate
+        and unknown query parameters, malformed UTF-8 and malformed percent encoding.
+        The 409 outcome requires a restart without a cursor. All qualification limits
+        belong exclusively to controlled qualification. Redact the raw query and complete
+        cursor equally at every request and telemetry boundary. Apply the same
+        redaction to filter and sort criteria, including both Price bounds and currency.
+        Require q or at least one of size, colour, minPrice and maxPrice. Each
+        parameter is allowed at most once. Require currency=ZAR exactly when
+        at least one Price bound is supplied. Both bounds are inclusive and, if both
+        supplied, minimum must not exceed maximum in exact decimal comparison.
+        Apply Product-level keyword criteria and Variant filters before sorting
+        and paging. All supplied Size, Colour and Price criteria must match
+        the same currently eligible Variant. Price means proven current ZAR
+        Variant Base Price. Confirmed non-applicability, missing Price and
+        withdrawn Price cannot match. Raw query string limit
+        is 4096 bytes and encoded successful body limit is 65536 bytes. Cross-parameter
+        validity and all controlled execution bounds are defined in the companion.
+        Its section 5 Variant limits apply cumulatively across traversal, authorization,
+        revalidation and persistence reloads for the whole request. Reuse bounded evidence
+        wherever it establishes authoritative currentness.
+      security: []
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: >-
+            UTF-8 text, at most 320 decoded bytes. After the companion's normalization,
+            require 2–80 code points and at most eight terms before deduplication.
+            Match every distinct term as a literal substring across eligible Product name
+            and description. Omit q for filter-only browsing. A supplied blank or invalid q yields 400 even with a valid filter.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 320
+          example: linen shirt
+        - name: size
+          in: query
+          description: >-
+            One exact canonical typed Size. Prefixes identify Product family and,
+            for Footwear, the UK system. No aliases or family conversions.
+          schema:
+            type: string
+            enum:
+              - 'Apparel:XS'
+              - 'Apparel:S'
+              - 'Apparel:M'
+              - 'Apparel:L'
+              - 'Apparel:XL'
+              - 'Apparel:XXL'
+              - 'Apparel:XXXL'
+              - 'Footwear:UK:3'
+              - 'Footwear:UK:3.5'
+              - 'Footwear:UK:4'
+              - 'Footwear:UK:4.5'
+              - 'Footwear:UK:5'
+              - 'Footwear:UK:5.5'
+              - 'Footwear:UK:6'
+              - 'Footwear:UK:6.5'
+              - 'Footwear:UK:7'
+              - 'Footwear:UK:7.5'
+              - 'Footwear:UK:8'
+              - 'Footwear:UK:8.5'
+              - 'Footwear:UK:9'
+              - 'Footwear:UK:9.5'
+              - 'Footwear:UK:10'
+              - 'Footwear:UK:10.5'
+              - 'Footwear:UK:11'
+              - 'Footwear:UK:11.5'
+              - 'Footwear:UK:12'
+              - 'Footwear:UK:12.5'
+              - 'Footwear:UK:13'
+              - 'Accessories:ONE_SIZE'
+          example: 'Footwear:UK:7.5'
+        - name: colour
+          in: query
+          description: One exact canonical Product Colour code.
+          schema:
+            type: string
+            enum: [BLACK]
+          example: BLACK
+        - name: minPrice
+          in: query
+          description: Optional inclusive minimum current ZAR Variant Base Price. Zero is permitted.
+          schema:
+            $ref: '#/components/schemas/PriceBound'
+          example: '150.00'
+        - name: maxPrice
+          in: query
+          description: Optional inclusive maximum current ZAR Variant Base Price. Zero is permitted.
+          schema:
+            $ref: '#/components/schemas/PriceBound'
+          example: '799.95'
+        - name: currency
+          in: query
+          description: Required with a Price bound and rejected when both bounds are absent.
+          schema:
+            type: string
+            const: ZAR
+        - name: sort
+          in: query
+          description: >-
+            Default is ascending unsigned UTF-8 public Product ID. Name A–Z is
+            ascending unsigned UTF-8 of the public name normalized as in the
+            companion, with ascending Product ID for ties.
+          schema:
+            type: string
+            enum: [product-id-asc, name-asc]
+            default: product-id-asc
+        - name: pageSize
+          in: query
+          description: Maximum result count for the page. Accept one to ten ASCII decimal digits. Continuation uses the same effective size.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: cursor
+          in: query
+          description: >-
+            Canonical base64url continuation, at most 512 ASCII bytes. The unkeyed
+            marker checks consistency and provides neither confidentiality nor authenticity.
+            Treat the complete cursor as sensitive derived query data. It grants no
+            authorization. Revalidate the current eligible set on every request. Version 1
+            remains compatible with keyword-only default-order requests. Version 2
+            binds terms, typed filters, effective sort, page size and ordered public
+            evidence for Price-free filtered or Name A–Z requests. Version 3 is
+            required with Price criteria and binds canonical exact decimal bounds,
+            ZAR, existing criteria, effective sort, page size and ordered public results.
+            Trailing fractional zeros do not change a bound's numeric identity.
+            A well-formed incompatible cursor requires restart.
+          schema:
+            $ref: '#/components/schemas/Cursor'
+      responses:
+        '200':
+          description: >-
+            Complete page within the bounded Product source. An empty match set has
+            empty items and a null continuation. Results follow the effective sort with
+            a unique Product ID tie-break and confer no commercial or publication authority.
+          headers: &commonHeaders
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+            Referrer-Policy:
+              required: true
+              schema: { type: string, const: no-referrer }
+            X-Correlation-ID:
+              required: true
+              schema: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchPage'
+              example:
+                items: []
+                pageSize: 20
+                nextCursor: null
+                source: PRODUCT
+                coverage: COMPLETE
+                currentness: REVALIDATED_FOR_RESPONSE
+        '400':
+          description: Invalid request, parameter, or malformed cursor.
+          headers: *commonHeaders
+          content: &problemContent
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/SearchProblem'
+        '409':
+          description: Well-formed continuation incompatible with the current criteria, sort, page size or ordered public result evidence. Restart without it.
+          headers: *commonHeaders
+          content: *problemContent
+        '429':
+          description: No controlled execution permit is available. No work is queued.
+          headers: *commonHeaders
+          content: *problemContent
+        '500':
+          description: Unexpected internal error. No result items are returned.
+          headers: *commonHeaders
+          content: *problemContent
+        '503':
+          description: >-
+            Required Product or Pricing evidence, complete coverage or authoritative
+            revalidation could not be established within the remaining cumulative
+            request budgets. No partial results are returned. See the companion's
+            sections 3 and 4 and acceptance cases P10 through P18.
+          headers: *commonHeaders
+          content: *problemContent
+components:
+  schemas:
+    PriceBound:
+      type: string
+      minLength: 1
+      maxLength: 61
+      pattern: '^(?:0|[1-9][0-9]{0,29})(?:\.[0-9]{1,30})?(?![\s\S])'
+    Cursor:
+      type: string
+      minLength: 1
+      maxLength: 512
+      pattern: '^[A-Za-z0-9_-]+$'
+    SearchPage:
+      type: object
+      additionalProperties: false
+      required: [items, pageSize, nextCursor, source, coverage, currentness]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          description: Length never exceeds pageSize. Public Product IDs are unique.
+          items:
+            $ref: '#/components/schemas/ProductMatch'
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 50
+        nextCursor:
+          description: Null if there is no further authorized match.
+          oneOf:
+            - $ref: '#/components/schemas/Cursor'
+            - type: 'null'
+        source: { const: PRODUCT }
+        coverage: { const: COMPLETE }
+        currentness: { const: REVALIDATED_FOR_RESPONSE }
+    ProductMatch:
+      type: object
+      additionalProperties: false
+      required: [productId, name]
+      properties:
+        productId:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,128}$'
+        name:
+          type: string
+    SearchProblem:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, code, correlationId]
+      description: >-
+        RFC 9457 Problem Details. Status matches HTTP status. Use a stable code for
+        each outcome and a safe generic title. Omit raw criteria, cursor, request URI
+        and protected internal information. Correlation matches X-Correlation-ID.
+      properties:
+        type: { type: string, const: 'about:blank' }
+        title: { type: string }
+        status: { type: integer, enum: [400, 409, 429, 500, 503] }
+        code: { type: string, enum: [INVALID_SEARCH_REQUEST, SEARCH_RESTART_REQUIRED, SEARCH_THROTTLED, SEARCH_ERROR, SEARCH_UNAVAILABLE] }
+        correlationId: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' }
+      oneOf:
+        - properties: { status: { const: 400 }, code: { const: INVALID_SEARCH_REQUEST } }
+        - properties: { status: { const: 409 }, code: { const: SEARCH_RESTART_REQUIRED } }
+        - properties: { status: { const: 429 }, code: { const: SEARCH_THROTTLED } }
+        - properties: { status: { const: 500 }, code: { const: SEARCH_ERROR } }
+        - properties: { status: { const: 503 }, code: { const: SEARCH_UNAVAILABLE } }

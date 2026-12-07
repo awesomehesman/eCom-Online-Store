@@ -2,10 +2,11 @@ package com.enterprise.fashion.ecommerce.product.application.usecase;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 /** Product-owned read contract. Only currently authorized descriptions cross this boundary. */
 public interface ReadSearchableProducts {
-    record VariantAttributes(String family, String size, String colour, boolean sizeApplicable,
+    record VariantAttributes(String variantId, String family, String size, String colour, boolean sizeApplicable,
             boolean colourApplicable) {
         @Override public String toString() { return "VariantAttributes[redacted]"; }
     }
@@ -20,6 +21,12 @@ public interface ReadSearchableProducts {
         }
 
         @Override public String toString() { return "ProductDescription[public projection]"; }
+    }
+
+    interface PriceCoverage extends ReadSearchableProducts {
+        Optional<ProductPublicationOperations.PriceSearchObservation> observePriceSearch(UUID request, long deadlineNanos);
+        boolean verifyPriceSearch(ProductPublicationOperations.PriceSearchObservation observation, UUID request,
+                long deadlineNanos);
     }
 
     /** The caller cannot assume the database operation has terminated. */
