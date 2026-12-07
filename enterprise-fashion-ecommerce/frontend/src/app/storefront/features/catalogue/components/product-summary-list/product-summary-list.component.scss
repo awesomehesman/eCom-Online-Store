@@ -1,3 +1,10 @@
 :host { display: block; min-inline-size: 0; overflow-wrap: anywhere; }
-ul { padding-inline-start: 1.5em; }
-li { min-inline-size: 0; }
+ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+  gap: var(--store-gap);
+  padding: 0;
+  list-style: none;
+}
+li { min-inline-size: 0; border-block-end: 1px solid var(--store-line); padding-block-end: 1rem; }
+li > a { display: inline-block; padding-block: 0.45rem; font-weight: 600; }

@@ -8,7 +8,7 @@
 @if (!currentPurchase() && cart.snapshot(); as current) {
   <button type="button" (click)="observe()" [disabled]="waiting()">Check current Checkout</button>
   @if (!attempt() && !uncertain() && current.items.length > 0) {
-    <button type="button" (click)="begin()" [disabled]="waiting() || !!cart.uncertain()">Begin Checkout</button>
+    <button class="store-action" type="button" (click)="begin()" [disabled]="waiting() || !!cart.uncertain()">Begin Checkout</button>
   }
 }
 @if (!currentPurchase() && attempt(); as observed) {
@@ -23,7 +23,7 @@
     <button type="button" (click)="acknowledge(observed)">Acknowledge Base Prices</button>
   }
   @if (observed.status === 'CANCELLED' || observed.status === 'INVALIDATED') {
-    <button type="button" (click)="begin()">Begin another Checkout</button>
+    <button class="store-action" type="button" (click)="begin()">Begin another Checkout</button>
   } @else if (observed.status !== 'RECOVERY_REQUIRED') {
     <button type="button" (click)="cancel(observed)">Cancel Checkout</button>
   }
@@ -31,30 +31,34 @@
 
 
 @if (purchaseOffer(); as offer) {
-  <h2>Final commercial review</h2>
-  <p>Controlled synthetic purchase. No real money is processed.</p>
-  <p>Payable amount {{ offer.commercial.currency }} {{ offer.commercial.amount }}</p>
-  <p>Synthetic tax and delivery charges are both ZAR 0.00. Discounts, promotions and vouchers do not apply to this fixture.</p>
-  <button type="button" (click)="submitPurchase()" [disabled]="purchaseBusy()">Acknowledge total and submit synthetic Payment</button>
+  <section class="store-panel purchase-panel" aria-label="Final commercial review">
+    <h2>Final commercial review</h2>
+    <p>Controlled synthetic purchase. No real money is processed.</p>
+    <p>Payable amount {{ offer.commercial.currency }} {{ offer.commercial.amount }}</p>
+    <p>Synthetic tax and delivery charges are both ZAR 0.00. Discounts, promotions and vouchers do not apply to this fixture.</p>
+    <button class="store-action" type="button" (click)="submitPurchase()" [disabled]="purchaseBusy()">Acknowledge total and submit synthetic Payment</button>
+  </section>
 }
 @if (currentPurchase()) {
-  <h2>Controlled purchase outcome</h2>
-  <p role="status" aria-atomic="true">
-    @if (purchaseBusy()) {
-      Checking purchase…
-    } @else {
-      @switch (outcome()?.outcome) {
-        @case ('CONFIRMED') { Order confirmed. }
-        @case ('DECLINED') { Synthetic Payment declined. }
-        @case ('FAILED') { Synthetic Payment failed. }
-        @case ('PENDING') { Synthetic Payment pending. }
-        @default { Purchase outcome could not be confirmed. Check the original purchase. }
+  <section class="store-panel purchase-panel" aria-label="Controlled purchase outcome">
+    <h2>Controlled purchase outcome</h2>
+    <p role="status" aria-atomic="true">
+      @if (purchaseBusy()) {
+        Checking purchase…
+      } @else {
+        @switch (outcome()?.outcome) {
+          @case ('CONFIRMED') { Order confirmed. }
+          @case ('DECLINED') { Synthetic Payment declined. }
+          @case ('FAILED') { Synthetic Payment failed. }
+          @case ('PENDING') { Synthetic Payment pending. }
+          @default { Purchase outcome could not be confirmed. Check the original purchase. }
+        }
       }
+    </p>
+    @if (outcome(); as result) {
+      <p>Payable amount {{ result.currency }} {{ result.amount }}</p>
+      @if (result.orderId) { <p>Order reference {{ result.orderId }}</p> }
     }
-  </p>
-  @if (outcome(); as result) {
-    <p>Payable amount {{ result.currency }} {{ result.amount }}</p>
-    @if (result.orderId) { <p>Order reference {{ result.orderId }}</p> }
-  }
-  <button type="button" (click)="recoverPurchase()" [disabled]="purchaseBusy()">Check original purchase</button>
+    <button type="button" (click)="recoverPurchase()" [disabled]="purchaseBusy()">Check original purchase</button>
+  </section>
 }

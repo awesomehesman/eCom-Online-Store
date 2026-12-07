@@ -1,6 +1,6 @@
 <h1>Search products</h1>
 @let current = state();
-<form (submit)="submit($event)" aria-label="Product search" novalidate>
+<form class="store-panel" (submit)="submit($event)" aria-label="Product search" novalidate>
   <label for="product-search-query">Search term</label>
   <input #query id="product-search-query" type="search" autocomplete="off" spellcheck="false" maxlength="320"
          aria-describedby="search-hint search-feedback" [value]="draftKeyword()" (input)="draftKeyword.set(query.value)"
@@ -43,7 +43,7 @@
       </select>
     </div>
   </div>
-  <div class="search-actions">
+  <div class="search-actions store-actions">
     <button type="submit">Apply</button>
     <button type="button" (click)="clear()">Clear</button>
   </div>

@@ -971,6 +971,42 @@ try {
   assert.equal(await evaluate(`document.querySelectorAll('main').length`), 1);
   assert.equal(await evaluate(`document.querySelector('nav a').getAttribute('aria-current')`), 'page');
 
+  const branding = await evaluate(`(async () => {
+    const root = document.documentElement;
+    const action = document.querySelector('.catalogue-intro .store-action');
+    const artwork = document.querySelector('.catalogue-editorial');
+    const image = new Image();
+    image.src = getComputedStyle(artwork).backgroundImage.slice(5, -2);
+    await image.decode();
+    const initial = getComputedStyle(action).backgroundColor;
+    const controls = document.createElement('form');
+    controls.style.cssText = 'position:absolute;visibility:hidden';
+    const submit = document.createElement('button');
+    submit.type = 'submit';
+    const field = document.createElement('textarea');
+    controls.append(field, submit);
+    document.querySelector('main').append(controls);
+    const inherited = getComputedStyle(submit).backgroundColor;
+    const fieldFont = getComputedStyle(field).fontFamily;
+    const storefrontFont = getComputedStyle(root).fontFamily;
+    submit.disabled = true;
+    const disabled = getComputedStyle(submit).backgroundColor;
+    root.dataset.storefrontTheme = 'studio';
+    const alternate = getComputedStyle(action).backgroundColor;
+    root.dataset.storefrontTheme = 'unknown';
+    const fallback = getComputedStyle(action).backgroundColor;
+    delete root.dataset.storefrontTheme;
+    controls.remove();
+    return { width: image.naturalWidth, initial, alternate, fallback, inherited, disabled, fieldFont, storefrontFont };
+  })()`);
+  assert.ok(branding.width > 0);
+  assert.notEqual(branding.initial, branding.alternate);
+  assert.equal(branding.initial, branding.fallback);
+  assert.equal(branding.inherited, branding.initial);
+  assert.notEqual(branding.disabled, branding.inherited);
+  assert.equal(branding.fieldFont, branding.storefrontFont);
+  console.log('PASS: local artwork, alternate theme, fallback and unstyled native control inheritance');
+
   // Start keyboard traversal at the document, without fabricating keyboard DOM events.
   await evaluate(`document.body.tabIndex = -1; document.body.focus(); document.body.removeAttribute('tabindex');`);
   await key('Tab', 'Tab', 9);

@@ -1,0 +1,47 @@
+/* Provisional storefront palettes. Keep brand values in this file. */
+:root {
+  --store-canvas: #f2f1ed;
+  --store-surface: #fbfaf7;
+  --store-raised: #fff;
+  --store-ink: #20231f;
+  --store-muted: #62665f;
+  --store-line: #deddd6;
+  --store-control-line: #81857d;
+  --store-accent: #28352e;
+  --store-accent-hover: #39483f;
+  --store-on-accent: #fff;
+  --store-soft: #e8e9e2;
+  --store-focus: #48634f;
+  --store-error: #922e32;
+  --store-font: Manrope, system-ui, sans-serif;
+  --store-display: var(--store-font);
+  --store-width: 85rem;
+  --store-gutter: clamp(1rem, 4vw, 3.25rem);
+  --store-gap: clamp(1.25rem, 3vw, 2.75rem);
+  --store-radius: 0.25rem;
+  --store-control-height: 2.75rem;
+  --store-space-compact: 0.5rem;
+  --store-space: 1rem;
+  --store-panel-padding: clamp(0.875rem, 2.5vw, 1.5rem);
+  --store-heading-1: clamp(1.875rem, 4vw, 3.75rem);
+  --store-heading-2: clamp(1.375rem, 2.5vw, 2.375rem);
+  --store-heading-3: 1.2rem;
+  --store-image-ratio: 4 / 5;
+  --store-editorial-image: url('./storefront-editorial.webp');
+}
+
+/* Illustrative alternate preview. Opt in explicitly on the document element. */
+:root[data-storefront-theme="studio"] {
+  --store-canvas: #eeebed;
+  --store-surface: #fcfafb;
+  --store-ink: #302532;
+  --store-muted: #655a65;
+  --store-line: #e1d8df;
+  --store-control-line: #827583;
+  --store-accent: #4d304d;
+  --store-accent-hover: #694167;
+  --store-soft: #f0e5ee;
+  --store-focus: #713d6e;
+  --store-display: Georgia, serif;
+  --store-radius: 0.5rem;
+}

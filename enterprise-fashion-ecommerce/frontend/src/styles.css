@@ -1,28 +1,94 @@
-/* Local neutral usability styles; these are not canonical design tokens. */
-html { color: #1a1a1a; background: #fff; font-family: sans-serif; line-height: 1.5; }
+@import './branding/storefront-theme.css';
+
+html {
+  color: var(--store-ink);
+  background: var(--store-canvas);
+  font-family: var(--store-font);
+  line-height: 1.55;
+}
+
 body { margin: 0; }
 *, *::before, *::after { box-sizing: border-box; }
 app-root, app-storefront-shell { display: block; min-inline-size: 0; }
-header, main { padding: 1rem; overflow-wrap: anywhere; }
-main { max-inline-size: 65ch; }
-h1 { line-height: 1.3; }
-a { color: #003b80; text-underline-offset: 0.15em; }
-nav a { display: inline-block; padding-block: 0.5rem; }
+main { overflow-wrap: anywhere; }
+h1, h2, h3 { font-family: var(--store-display); line-height: 1.12; }
+h1, h2 { letter-spacing: -0.035em; }
+h1 { font-size: var(--store-heading-1); }
+h2 { font-size: var(--store-heading-2); }
+h3 { font-size: var(--store-heading-3); }
+label, legend { font-weight: 600; }
+small, .store-muted { color: var(--store-muted); }
+a { color: var(--store-accent); text-underline-offset: 0.2em; }
 a[aria-current="page"] { font-weight: bold; }
-:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
-main:focus { outline: 3px solid currentColor; outline-offset: -3px; }
+
+button, input, select, textarea { font: inherit; color: inherit; max-inline-size: 100%; }
+button, select, textarea,
+input:not(:is([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="color"], [type="file"], [type="image"])) {
+  min-block-size: var(--store-control-height);
+  border: 1px solid var(--store-control-line);
+  border-radius: var(--store-radius);
+  background: var(--store-raised);
+  padding: 0.55rem 0.8rem;
+}
+input:is([type="checkbox"], [type="radio"], [type="range"]) { accent-color: var(--store-accent); }
+textarea { resize: vertical; }
+button { cursor: pointer; font-weight: 600; }
+button:hover:not(:is(:disabled, [aria-disabled="true"])) { background: var(--store-soft); }
+:is(.store-action, button[type="submit"]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: var(--store-control-height);
+  border: 1px solid var(--store-accent);
+  border-radius: var(--store-radius);
+  padding: 0.6rem 1rem;
+  background: var(--store-accent);
+  color: var(--store-on-accent);
+  font-weight: 650;
+  text-align: center;
+  text-decoration: none;
+}
+:is(.store-action, button[type="submit"]):hover:not(:is(:disabled, [aria-disabled="true"])) {
+  background: var(--store-accent-hover);
+}
+:is(button, input, select, textarea):is(:disabled, [aria-disabled="true"]) {
+  cursor: default;
+  border-color: var(--store-control-line);
+  background: var(--store-canvas);
+  color: var(--store-muted);
+}
+:is(input, select, textarea)[aria-invalid="true"] { border-color: var(--store-error); }
+
+.store-panel {
+  min-inline-size: 0;
+  background: var(--store-raised);
+  border: 1px solid var(--store-line);
+  border-radius: var(--store-radius);
+  padding: var(--store-panel-padding);
+}
+.store-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--store-space-compact);
+}
+:focus-visible, :is(h1, h2, h3)[tabindex="-1"]:focus {
+  outline: 3px solid var(--store-focus);
+  outline-offset: 3px;
+}
+main:focus { outline: 3px solid var(--store-focus); outline-offset: -3px; }
 .skip-link {
   position: absolute;
+  z-index: 1;
   inset-block-start: 0;
   inset-inline-start: 0.5rem;
   max-inline-size: calc(100% - 1rem);
   padding: 0.75rem;
-  background: #fff;
+  background: var(--store-raised);
   overflow-wrap: anywhere;
   transform: translateY(-150%);
 }
 .skip-link:focus { transform: translateY(0); outline-offset: -3px; }
 app-storefront-page-state { display: block; }
-/* Keep live regions mounted for updates, without empty paragraph spacing. */
 p[role="status"]:empty, p[role="alert"]:empty { margin: 0; }
 [hidden] { display: none !important; }
