@@ -1,18 +1,20 @@
-import { ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, effect, inject, input, OnInit, output, signal, untracked, viewChild } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
+import { CategoryNavigationState } from '../../../data-access/search/category-navigation-state';
 
 import {
   ProductSearchClient, ProductSearchCriteria, SearchFamily, SearchObservation, SearchSize, SearchSort, productSearchSizes,
-  validatePriceInput, canonicalizePriceInput, validatePriceBounds,
+  SearchCategoryOption, validatePriceInput, canonicalizePriceInput, validatePriceBounds,
 } from '../../../data-access/search/product-search-client';
 
-type SearchState = SearchObservation | { readonly kind: 'initial' | 'loading' | 'invalid-input' | 'invalid-price' };
+type SearchState = SearchObservation | { readonly kind: 'initial' | 'loading' | 'invalid-input' | 'invalid-price' | 'category-stale' };
 const pageSize = 20;
 const whitespace = /\p{White_Space}+/gu;
 const messages = {
   'invalid-input': 'Enter a search term using up to eight words and 320 UTF-8 bytes, or choose a filter.',
   'invalid-price': 'Enter a valid price. Use digits and an optional decimal point.',
+  'category-stale': 'The selected category is unavailable. Retry or remove the category filter.',
   invalid: 'Use 2 to 80 characters and up to eight words, then search again.',
   restart: 'Search results have changed. Restart Search to see current products.',
   throttled: 'Search is busy. Wait a moment before trying again.',
@@ -24,13 +26,17 @@ const messages = {
 type PriceValidationError = 'invalid-min' | 'invalid-max' | 'reversed-bounds' | null;
 
 @Component({
+  selector: 'app-storefront-search',
   standalone: true,
   imports: [RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './storefront-search.component.html',
   styleUrl: './storefront-search.component.css',
 })
-export class StorefrontSearchComponent {
+export class StorefrontSearchComponent implements OnInit {
+  readonly fixedCategory = input<SearchCategoryOption | null>(null);
+  readonly categoryRejected = output<void>();
+  private readonly sharedNavigation = inject(CategoryNavigationState, { optional: true });
   private readonly client = inject(ProductSearchClient);
   private readonly input = viewChild.required<ElementRef<HTMLInputElement>>('query');
   private readonly minPriceInput = viewChild.required<ElementRef<HTMLInputElement>>('minPrice');
@@ -38,6 +44,7 @@ export class StorefrontSearchComponent {
   private readonly resultsHeading = viewChild.required<ElementRef<HTMLElement>>('resultsHeading');
   private inFlight?: Subscription;
   private generation = 0;
+  private readonly categoryNavigation = this.sharedNavigation ?? new CategoryNavigationState(this.client);
   private readonly seenProductIds = new Set<string>();
   private requestedCursor: string | null = null;
 
@@ -48,8 +55,20 @@ export class StorefrontSearchComponent {
   protected readonly draftSort = signal<SearchSort>('product-id-asc');
   protected readonly draftMinPrice = signal('');
   protected readonly draftMaxPrice = signal('');
+  protected readonly draftCategoryId = signal('');
   protected readonly priceValidationError = signal<PriceValidationError>(null);
+  protected readonly categorySelectionUnavailable = signal(false);
+  protected readonly appliedCategoryLabel = signal('');
+  protected readonly navigation = this.categoryNavigation.state;
+  protected readonly categoryOptions = computed(() => {
+    const state = this.navigation();
+    return state.kind === 'available' ? state.items : [];
+  });
   protected readonly applied = signal<Readonly<ProductSearchCriteria> | null>(null);
+  protected readonly draftCategoryUnavailable = computed(() => {
+    const id = this.draftCategoryId();
+    return id !== '' && !this.categoryOptions().some(option => option.categoryId === id);
+  });
   protected readonly sizes = computed<readonly SearchSize[]>(() => {
     const family = this.draftFamily();
     return family === '' ? [] : productSearchSizes[family];
@@ -59,7 +78,27 @@ export class StorefrontSearchComponent {
   protected readonly state = signal<SearchState>({ kind: 'initial' });
 
   constructor() {
-    inject(DestroyRef).onDestroy(() => this.abandon());
+    inject(DestroyRef).onDestroy(() => {
+      this.abandon();
+      if (!this.sharedNavigation) this.categoryNavigation.ngOnDestroy();
+    });
+    effect(() => {
+      const navigation = this.navigation();
+      const selected = untracked(this.applied)?.categoryId;
+      if (!this.fixedCategory() && selected && navigation.kind !== 'loading'
+          && !this.categoryOptions().some(option => option.categoryId === selected)) {
+        this.generation++;
+        this.inFlight?.unsubscribe();
+        this.resetContinuation();
+        this.state.set({ kind: 'category-stale' });
+      }
+    });
+    this.categoryNavigation.ensureLoaded();
+  }
+
+  ngOnInit(): void {
+    const category = this.fixedCategory();
+    if (category) this.apply({ categoryId: category.categoryId }, category.label, false);
   }
 
   protected submit(event: Event): void {
@@ -70,9 +109,11 @@ export class StorefrontSearchComponent {
     const sort = this.draftSort();
     const minPriceRaw = this.draftMinPrice();
     const maxPriceRaw = this.draftMaxPrice();
+    const categoryIdRaw = this.fixedCategory()?.categoryId ?? this.draftCategoryId();
 
     // Validate price inputs with actual focus management (FINAL-02)
     this.priceValidationError.set(null);
+    this.categorySelectionUnavailable.set(false);
     if (minPriceRaw !== '' && !validatePriceInput(minPriceRaw)) {
       this.abandon();
       this.priceValidationError.set('invalid-min');
@@ -95,13 +136,20 @@ export class StorefrontSearchComponent {
       return;
     }
 
+    const category = this.fixedCategory() ?? this.categoryOptions().find(option => option.categoryId === categoryIdRaw);
+    if (categoryIdRaw !== '' && category === undefined) {
+      this.categorySelectionUnavailable.set(true);
+      return;
+    }
+
     // Canonicalize valid price bounds
     const minPrice = minPriceRaw !== '' ? canonicalizePriceInput(minPriceRaw) : null;
     const maxPrice = maxPriceRaw !== '' ? canonicalizePriceInput(maxPriceRaw) : null;
     const hasPrice = minPrice !== null || maxPrice !== null;
+    const categoryId = category?.categoryId;
 
-    // Check for valid search criteria (keyword OR size OR colour OR price)
-    const hasNonPriceCriteria = query !== '' || size !== '' || colour !== '';
+    // Check for valid search criteria (keyword OR size OR colour OR price OR category)
+    const hasNonPriceCriteria = query !== '' || size !== '' || colour !== '' || categoryId !== undefined;
     if (!hasNonPriceCriteria && !hasPrice) {
       this.abandon();
       this.state.set({ kind: 'invalid-input' });
@@ -124,7 +172,29 @@ export class StorefrontSearchComponent {
       ...(sort === 'name-asc' ? { sort } : {}),
       ...(minPrice !== null ? { minPrice } : {}),
       ...(maxPrice !== null ? { maxPrice } : {}),
-    });
+      ...(categoryId !== undefined ? { categoryId } : {}),
+    }, category?.label);
+  }
+
+  protected changeCategory(value: string): void {
+    if (value !== '' && !this.categoryOptions().some(option => option.categoryId === value)) return;
+    this.draftCategoryId.set(value);
+    this.categorySelectionUnavailable.set(false);
+  }
+
+  protected refreshCategories(): void {
+    this.categoryNavigation.refresh();
+  }
+
+  protected categoryFeedback(): string {
+    if (this.categorySelectionUnavailable()) return 'Choose an available category before applying filters.';
+    switch (this.navigation().kind) {
+      case 'loading': return 'Loading categories.';
+      case 'empty': return 'No categories are available.';
+      case 'unavailable': return 'Categories are temporarily unavailable.';
+      case 'malformed': return 'Categories could not be loaded.';
+      default: return '';
+    }
   }
 
   protected changeFamily(value: string): void {
@@ -143,9 +213,9 @@ export class StorefrontSearchComponent {
     return size.startsWith('Footwear:') ? 'UK ' + size.split(':')[2] : size.split(':')[1];
   }
 
-  protected removeFilter(filter: 'size' | 'colour' | 'minPrice' | 'maxPrice'): void {
+  protected removeFilter(filter: 'size' | 'colour' | 'minPrice' | 'maxPrice' | 'categoryId'): void {
     const current = this.applied();
-    if (!current || current[filter] === undefined) return;
+    if (!current || current[filter] === undefined || (filter === 'categoryId' && this.fixedCategory())) return;
     const remaining = { ...current };
     delete remaining[filter];
     if (filter === 'size' && this.draftSize() === current.size) this.draftSize.set('');
@@ -159,7 +229,8 @@ export class StorefrontSearchComponent {
       const draftCanonical = canonicalizePriceInput(this.draftMaxPrice());
       if (draftCanonical === current.maxPrice) this.draftMaxPrice.set('');
     }
-    if (!remaining.query && !remaining.size && !remaining.colour && !remaining.minPrice && !remaining.maxPrice) {
+    if (filter === 'categoryId' && this.draftCategoryId() === current.categoryId) this.draftCategoryId.set('');
+    if (!remaining.query && !remaining.size && !remaining.colour && !remaining.minPrice && !remaining.maxPrice && !remaining.categoryId) {
       this.abandon();
       this.input().nativeElement.focus();
       return;
@@ -167,10 +238,11 @@ export class StorefrontSearchComponent {
     this.apply(remaining);
   }
 
-  private apply(criteria: ProductSearchCriteria): void {
+  private apply(criteria: ProductSearchCriteria, categoryLabel = this.appliedCategoryLabel(), focus = true): void {
     this.abandon();
+    this.appliedCategoryLabel.set(criteria.categoryId ? categoryLabel : '');
     this.applied.set(Object.freeze({ ...criteria }));
-    this.resultsHeading().nativeElement.focus();
+    if (focus) this.resultsHeading().nativeElement.focus();
     this.load(null);
   }
 
@@ -179,8 +251,10 @@ export class StorefrontSearchComponent {
     this.inFlight?.unsubscribe();
     this.inFlight = undefined;
     this.applied.set(null);
+    this.appliedCategoryLabel.set('');
     this.resetContinuation();
     this.priceValidationError.set(null);
+    this.categorySelectionUnavailable.set(false);
     this.state.set({ kind: 'initial' });
   }
 
@@ -193,7 +267,11 @@ export class StorefrontSearchComponent {
     this.draftSort.set('product-id-asc');
     this.draftMinPrice.set('');
     this.draftMaxPrice.set('');
+    this.draftCategoryId.set('');
     this.priceValidationError.set(null);
+    this.categorySelectionUnavailable.set(false);
+    const category = this.fixedCategory();
+    if (category) this.apply({ categoryId: category.categoryId }, category.label, false);
     this.input().nativeElement.focus();
   }
 
@@ -268,7 +346,7 @@ export class StorefrontSearchComponent {
       ? 'Loading search results.' : 'Loading next products.';
     if (current.kind !== 'page') return '';
     const count = current.page.items.length;
-    if (count === 0) return this.applied()?.size || this.applied()?.colour
+    if (count === 0) return this.applied()?.size || this.applied()?.colour || this.applied()?.categoryId
       ? 'No products match the applied filters.' : 'No products match this search.';
     return count === 1 ? '1 product on this page.' : `${count} products on this page.`;
   }
@@ -295,7 +373,17 @@ export class StorefrontSearchComponent {
         for (const item of result.page.items) this.seenProductIds.add(item.productId);
         this.lastProductId = result.page.items.at(-1)?.productId ?? this.lastProductId;
       }
-      this.state.set(result);
+      if (criteria.categoryId && result.kind === 'invalid') {
+        this.resetContinuation();
+        this.state.set({ kind: 'category-stale' });
+        if (this.fixedCategory()) this.categoryRejected.emit();
+        else this.refreshCategories();
+      } else {
+        if (this.fixedCategory() && (result.kind === 'unavailable' || result.kind === 'restart')) {
+          this.resetContinuation();
+        }
+        this.state.set(result);
+      }
     });
   }
 

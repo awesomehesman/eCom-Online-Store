@@ -2,11 +2,17 @@ package com.enterprise.fashion.ecommerce.product.adapter.in.web;
 
 import com.enterprise.fashion.ecommerce.EnterpriseFashionEcommerceApplication;
 import com.enterprise.fashion.ecommerce.cart.application.ControlledCart.Outcome;
+import com.enterprise.fashion.ecommerce.category.adapter.out.persistence.PostgresCategoryLifecycleStore;
+import com.enterprise.fashion.ecommerce.category.application.api.SearchCategoryEvidence;
+import com.enterprise.fashion.ecommerce.category.application.operation.CategoryLifecycleOperations;
+import com.enterprise.fashion.ecommerce.category.application.query.ObserveSearchCategoryEvidence;
+import com.enterprise.fashion.ecommerce.category.qualification.CategoryJdbcObservation;
 import com.enterprise.fashion.ecommerce.inventory.application.api.ControlledReservationRecovery.Binding;
 import com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence;
 import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePriceAuthorizationPort;
 import com.enterprise.fashion.ecommerce.pricing.application.port.out.BasePricePersistencePort;
 import com.enterprise.fashion.ecommerce.pricing.application.query.ObserveSearchBasePrices;
+import com.enterprise.fashion.ecommerce.pricing.domain.model.VariantBasePriceAssignment.Subject;
 import com.enterprise.fashion.ecommerce.product.adapter.in.web.ControlledProductPublicationIntegrationTest.ControlledComposition;
 import com.enterprise.fashion.ecommerce.product.adapter.in.web.ControlledProductPublicationIntegrationTest.SearchCleanupExercise;
 import com.enterprise.fashion.ecommerce.product.adapter.out.persistence.PostgresSearchableProductRead;
@@ -28,6 +34,7 @@ import com.github.dockerjava.api.model.Ports;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -36,6 +43,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.AfterEach;
@@ -380,39 +388,13 @@ class StorefrontSearchIntegrationTest extends ControlledPublicationFixture {
 
     @Test
     void priceSearchMeasuresFullDensityAndOverflowWithoutPartialItems() throws Exception {
-        var subjects = new java.util.ArrayList<Object[]>();
-        var heads = new java.util.ArrayList<Object[]>();
-        var audits = new java.util.ArrayList<Object[]>();
+        var population = new ArrayList<Product>();
         for (int index = 1; index <= 100; index++) {
             var product = maximumFootwearProduct("price-dense-%03d".formatted(index));
             publishSearchFixture(publicationsToClean, product);
-            for (var variant : product.variants()) {
-                var operation = UUID.randomUUID();
-                subjects.add(new Object[]{variant.id().value(), product.id().value(), operation.toString()});
-                heads.add(new Object[]{variant.id().value(), product.id().value(), operation.toString()});
-                audits.add(new Object[]{operation, product.id().value(), variant.id().value(), operation.toString(),
-                        UUID.randomUUID()});
-            }
+            population.add(product);
         }
-        assertThat(subjects).hasSize(2100);
-        // Seed controlled evidence in one transaction using the actual Pricing integrity constraints.
-        var pricingJdbc = new org.springframework.jdbc.core.JdbcTemplate(priceTestDataSource);
-        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
-            pricingJdbc.batchUpdate("INSERT INTO pricing.base_price_subject VALUES (?,?,?)", subjects);
-            pricingJdbc.batchUpdate("""
-                    INSERT INTO pricing.base_price_revision
-                        (variant_reference,product_reference,revision,previous_revision,kind,amount,currency)
-                    VALUES (?,?,?,null,'ASSIGN',25,'ZAR')
-                    """, heads);
-            pricingJdbc.batchUpdate("""
-                    INSERT INTO pricing.base_price_operation_audit
-                        (operation_id,product_reference,variant_reference,action,revision,actor,
-                         independent_approval_required,product_lifecycle,product_revision,correlation,
-                         decision_reference,assignment_reference,assurance_reference)
-                    VALUES (?,?,?,'INITIALIZE',?,?,false,'DRAFT','test-revision','price-density',
-                            'test-decision','test-assignment','test-assurance')
-                    """, audits);
-        });
+        seedDensePrices(population, (product, variant) -> 25);
         var workload = measureSearchWorkload();
         var projected = new AtomicInteger();
         var read = org.mockito.Mockito.mock(PostgresSearchableProductRead.class,
@@ -568,6 +550,336 @@ class StorefrontSearchIntegrationTest extends ControlledPublicationFixture {
         }
     }
 
+    @Test
+    void denseCategoryPriceSearchQualifiesCompositionAndOverflow() throws Exception {
+        UUID category = createAndEnableCategory("Dense footwear");
+        UUID other = createAndEnableCategory("Other footwear");
+        var population = new ArrayList<Product>();
+        for (int index = 1; index <= 100; index++) {
+            var product = maximumFootwearProduct("category-dense-%03d".formatted(index),
+                    new ProductContent("Shoe %03d".formatted(101 - index), "Black dense shoe"));
+            publishSearchFixture(publicationsToClean, product);
+            population.add(product);
+            assignProductToCategory(product.id().value(), category);
+        }
+        var ids = population.stream().map(product -> product.id().value()).toList();
+        seedDensePrices(population, (product, variant) -> {
+            boolean last = product.id().value().endsWith("-100");
+            if ((last || product.id().value().endsWith("-099")) && variant.id().value().endsWith("-26")) return 80;
+            return last ? 26 : 25;
+        });
+
+        var variantOverflow = new java.util.concurrent.atomic.AtomicBoolean();
+        // The schema disallows a 22nd valid configuration. Make PostgreSQL return a 22nd
+        // row for one owner through the real guarded projection, without changing the schema.
+        var workload = measureSearchWorkload(sql -> variantOverflow.get() ? sql.replace(
+                "FROM product.product_variant WHERE product_id = c.product_id",
+                """
+                FROM product.product_variant pv
+                CROSS JOIN LATERAL generate_series(1, CASE WHEN pv.variant_id = 'category-dense-001-variant-6'
+                    THEN 2 ELSE 1 END) AS overflow_copy
+                WHERE pv.product_id = c.product_id
+                """) : sql);
+        var probe = new DenseCategoryProbe(workload);
+        try {
+            String criteria = "categoryId=" + category + "&minPrice=25&maxPrice=26&pageSize=50";
+            String cursor = probe.page("T01-first", criteria, 200, ids.subList(0, 50), ids, references(population, null));
+            assertThat(cursor).isNotBlank();
+            assertThat(java.util.Base64.getUrlDecoder().decode(cursor)[0]).isEqualTo((byte) 4);
+            assertThat(probe.page("T03-final", criteria + "&cursor=" + cursor, 200, ids.subList(50, 100),
+                    ids, references(population, null))).isNull();
+
+            probe.page("T03-cross-category", criteria.replace(category.toString(), other.toString()) + "&cursor=" + cursor,
+                    409, List.of(), ids, List.of());
+
+            String combined = criteria + "&q=dense&size=Footwear:UK:13&colour=BLACK&sort=name-asc";
+            var ordered = ids.subList(0, 98).reversed();
+            var sizeReferences = references(population, "-26");
+            String sortedCursor = probe.page("T02-first", combined, 200, ordered.subList(0, 50), ids, sizeReferences);
+            assertThat(sortedCursor).isNotBlank();
+            assertThat(probe.page("T02-final", combined + "&cursor=" + sortedCursor, 200,
+                    ordered.subList(50, 98), ids, sizeReferences)).isNull();
+
+            reclassifyProduct(ids.get(97), category, other);
+            unclassifyProduct(ids.get(96), category);
+            var selected = new ArrayList<>(population);
+            selected.remove(97);
+            selected.remove(96);
+            var selectedReferences = references(selected, null);
+            var selective = new ArrayList<>(ids.subList(0, 99));
+            selective.remove(97);
+            selective.remove(96);
+            String selectiveCriteria = criteria.replace("maxPrice=26", "maxPrice=25");
+            String selectiveCursor = probe.page("T04-first", selectiveCriteria, 200, selective.subList(0, 50), ids, selectedReferences);
+            assertThat(selectiveCursor).isNotBlank();
+            assertThat(probe.page("T04-final", selectiveCriteria + "&cursor=" + selectiveCursor, 200,
+                    selective.subList(50, selective.size()), ids, selectedReferences)).isNull();
+
+            assertThatThrownBy(() -> jdbc.sql("""
+                    INSERT INTO product.product_variant
+                        (variant_id, product_id, family, attribute_standard_version, size_applicable,
+                         colour_applicable, size_code, colour_code, fit, material)
+                    SELECT 'category-dense-rejected-variant', product_id, family, attribute_standard_version,
+                           size_applicable, colour_applicable, size_code, colour_code, fit, material
+                    FROM product.product_variant WHERE variant_id = 'category-dense-001-variant-6'
+                    """).update()).isInstanceOf(org.springframework.dao.DuplicateKeyException.class)
+                    .hasMessageContaining("product_variant_configuration_unique");
+            variantOverflow.set(true);
+            probe.page("T06-variant-overflow", criteria, 503, List.of(), List.of(), List.of());
+            variantOverflow.set(false);
+            publishSearchFixture(publicationsToClean, maximumFootwearProduct("category-dense-101"));
+            probe.page("T05-candidate-overflow", criteria, 503, List.of(), List.of(), List.of());
+        } finally {
+            cleanupFixture.removeWorkload();
+            cleanupCategories();
+        }
+    }
+
+    private static List<SearchBasePriceEvidence.Reference> references(List<Product> products, String suffix) {
+        return products.stream().flatMap(product -> product.variants().stream()
+                .filter(variant -> suffix == null || variant.id().value().endsWith(suffix))
+                .map(variant -> new SearchBasePriceEvidence.Reference(product.id().value(), variant.id().value())))
+                .toList();
+    }
+
+    private final class DenseCategoryProbe {
+        private final SearchWorkload workload;
+        private final AtomicInteger projected = new AtomicInteger();
+        private final AtomicInteger categorySql = new AtomicInteger();
+        private final AtomicLong deadline = new AtomicLong();
+        private final AtomicLong throughEncoding = new AtomicLong();
+        private final AtomicReference<Thread> worker = new AtomicReference<>();
+        private final List<PricePhaseTiming> phases = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private final List<List<String>> categorySubjects = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private final List<SearchCategoryEvidence.Batch> categoryBatches = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private final List<List<Subject>> priceSubjects = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private final List<SearchBasePriceEvidence.Accounting> priceBatches = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private final java.util.concurrent.Semaphore categoryPermits;
+
+        DenseCategoryProbe(SearchWorkload workload) {
+            this.workload = workload;
+            var product = org.mockito.Mockito.mock(PostgresSearchableProductRead.class,
+                    org.mockito.AdditionalAnswers.delegatesTo(workload.read()));
+            org.mockito.Mockito.doAnswer(call -> {
+                captureDeadline(call.getArgument(1, Long.class));
+                var result = workload.read().observePriceSearch(call.getArgument(0), call.getArgument(1));
+                assertOwnerReturned();
+                result.ifPresent(snapshot -> projected.set(snapshot.products().stream()
+                        .mapToInt(candidate -> candidate.variants().size()).sum()));
+                return result;
+            }).when(product).observePriceSearch(org.mockito.ArgumentMatchers.any(UUID.class),
+                    org.mockito.ArgumentMatchers.anyLong());
+            org.mockito.Mockito.doAnswer(call -> {
+                captureDeadline(call.getArgument(2, Long.class));
+                boolean result = workload.read().verifyPriceSearch(call.getArgument(0), call.getArgument(1), call.getArgument(2));
+                assertOwnerReturned();
+                return result;
+            }).when(product).verifyPriceSearch(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                    org.mockito.ArgumentMatchers.anyLong());
+
+            var statements = new CategoryJdbcObservation(priceTestDataSource, sql -> sql, (sql, method) -> {
+                if (method.getName().equals("executeQuery")) categorySql.incrementAndGet();
+            });
+            var store = new PostgresCategoryLifecycleStore(jdbc, statements);
+            var reads = new TransactionTemplate(transactionManager);
+            reads.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ);
+            reads.setReadOnly(true);
+            var categoryOperations = new CategoryLifecycleOperations(scope -> null, (id, expires) -> {
+                throw new AssertionError("Search cannot request classification authority");
+            }, store, reads, new TransactionTemplate(transactionManager));
+            categoryPermits = categoryOperations.sharedAdmission();
+            var category = new ObserveSearchCategoryEvidence(categoryPermits, request -> {
+                assertThat(request.principal()).isEqualTo("search-category-evidence");
+                assertThat(request.taxonomy()).isEqualTo("CONTROLLED");
+                assertThat(request.action()).isEqualTo(CategoryLifecycleOperations.Action.OBSERVE_BATCH);
+                assertThat(request.purpose()).isEqualTo("SEARCH_CATEGORY_FILTER");
+                return request;
+            }, store, reads);
+            var pricing = new ObserveSearchBasePrices(basePrices, transactionManager);
+            var search = new SearchStorefrontProducts(new ProductSearchSourceAdapter(product), (subjects, expires) -> {
+                captureDeadline(expires);
+                assertOwnerReturned();
+                priceSubjects.add(subjects);
+                var result = pricing.observe(subjects, expires);
+                assertOwnerReturned();
+                if (result instanceof SearchBasePriceEvidence.Batch batch) priceBatches.add(batch.accounting());
+                return result;
+            }, (id, subjects, expires) -> {
+                captureDeadline(expires);
+                assertOwnerReturned();
+                categorySubjects.add(subjects);
+                var result = category.observe(id, subjects, expires);
+                assertOwnerReturned();
+                if (result instanceof SearchCategoryEvidence.Batch batch) categoryBatches.add(batch);
+                return result;
+            }, (phase, elapsed) -> {
+                phases.add(new PricePhaseTiming(phase, elapsed));
+                if (phase == SearchStorefrontProducts.Phase.ENCODING) {
+                    throughEncoding.set(System.nanoTime() - deadline.get() + TimeUnit.MILLISECONDS.toNanos(500));
+                }
+            });
+            cleanupFixture.installCategorySearch(new StorefrontSearchController(search, json, cleanupFixture.telemetry));
+        }
+
+        private void captureDeadline(long expires) {
+            worker.set(Thread.currentThread());
+            long previous = deadline.compareAndExchange(0, expires);
+            assertThat(previous == 0 || previous == expires).isTrue();
+            assertThat(expires - System.nanoTime()).isBetween(1L, TimeUnit.MILLISECONDS.toNanos(500));
+        }
+
+        private void assertOwnerReturned() {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            assertThat(TransactionSynchronizationManager.hasResource(priceTestDataSource)).isFalse();
+        }
+
+        String page(String label, String criteria, int status, List<String> expected,
+                List<String> candidates, List<SearchBasePriceEvidence.Reference> requiredPrices) throws Exception {
+            workload.windows().clear();
+            workload.retrievedRows().set(0);
+            org.mockito.Mockito.clearInvocations(workload.observed());
+            projected.set(0);
+            categorySql.set(0);
+            deadline.set(0);
+            throughEncoding.set(-1);
+            worker.set(null);
+            phases.clear();
+            categorySubjects.clear();
+            categoryBatches.clear();
+            priceSubjects.clear();
+            priceBatches.clear();
+
+            long start = System.nanoTime();
+            var response = priceRequest(criteria);
+            long duration = System.nanoTime() - start;
+            Thread execution = worker.get();
+            boolean joined = execution != null && execution.join(Duration.ofSeconds(5));
+            var body = response.getBody();
+            List<String> returned = body.path("items").findValuesAsText("productId");
+            String cursor = body.path("nextCursor").asText(null);
+            var sequence = phases.stream().map(PricePhaseTiming::phase)
+                    .filter(phase -> phase != SearchStorefrontProducts.Phase.MATCHING_SORTING).toList();
+            System.out.printf("E2\texecution\t%s\t%d\t%d\t%d\t%d\t%s\t%d\t%d\t%d\t%d\t%d\t%s%n",
+                    label, response.getStatusCode().value(), workload.windows().stream().mapToInt(Integer::intValue).sum(),
+                    workload.retrievedRows().get(), projected.get(), workload.windows(), categoryBatches.size(),
+                    categorySubjects.stream().mapToInt(List::size).sum(), categorySql.get(), priceBatches.size(),
+                    priceSubjects.stream().mapToInt(List::size).sum(), joined ? "worker-terminated" : "unconfirmed");
+            System.out.printf("E2\tpagination\t%s\t%s\t%s\t%s\t%s%n", label, csv(expected), csv(returned),
+                    criteria.contains("&cursor=") ? criteria.substring(criteria.indexOf("&cursor=") + 8) : "-",
+                    cursor == null ? "-" : cursor);
+            System.out.printf("E2\tsequence\t%s\t%s%n", label, sequence);
+            for (int index = 0; index < categorySubjects.size(); index++) {
+                System.out.printf("E2\tcategory\t%s\t%d\t%s\t%s%n", label, index + 1, csv(categorySubjects.get(index)),
+                        index < categoryBatches.size() ? categoryBatches.get(index).navigation() : "unavailable");
+            }
+            for (int index = 0; index < priceSubjects.size(); index++) {
+                System.out.printf("E2\tpricing\t%s\t%d\t%s\t%s%n", label, index + 1,
+                        csv(priceSubjects.get(index).stream().map(subject -> subject.productReference()
+                                + "/" + subject.variantReference()).toList()),
+                        index < priceBatches.size() ? priceBatches.get(index) : "unavailable");
+            }
+            for (var timing : phases) {
+                System.out.printf("E2\tdeadline\t%s\t%d\t%d\t%d\t%s\t%d\t%s%n", label, deadline.get(),
+                        duration, throughEncoding.get(), timing.phase(), timing.elapsed(), joined);
+            }
+            assertThat(joined).isTrue();
+            assertThat(response.getStatusCode().value()).as(label).isEqualTo(status);
+            assertThat(categoryPermits.availablePermits()).isEqualTo(2);
+            org.mockito.Mockito.verify(workload.observed(), org.mockito.Mockito.never()).load(org.mockito.ArgumentMatchers.any());
+            org.mockito.Mockito.verify(workload.observed(), org.mockito.Mockito.never()).loadAll(org.mockito.ArgumentMatchers.anyList());
+            if (status == 503) {
+                assertUnavailableWithoutItems(response);
+                assertThat(workload.windows()).containsExactly(25, 25, 25, label.startsWith("T05") ? 26 : 25);
+                assertThat(workload.retrievedRows().get()).isEqualTo(label.startsWith("T05") ? 0 : 2101);
+                assertThat(projected).hasValue(0);
+                assertThat(categorySubjects).isEmpty();
+                assertThat(priceSubjects).isEmpty();
+                assertThat(categorySql).hasValue(0);
+                return null;
+            }
+            assertThat(workload.windows()).containsExactly(25, 25, 25, 25);
+            assertThat(workload.retrievedRows()).hasValue(2100);
+            assertThat(projected).hasValue(2100);
+            assertThat(categorySubjects).containsExactly(candidates, candidates);
+            assertThat(candidates).doesNotHaveDuplicates().hasSize(100);
+            assertThat(categoryBatches).hasSize(2);
+            assertThat(categoryBatches.getFirst()).isEqualTo(categoryBatches.getLast());
+            assertThat(categoryBatches.getFirst().navigation().state()).isEqualTo(SearchCategoryEvidence.NavigationState.ENABLED);
+            assertThat(categoryBatches.getFirst().memberships()).extracting(SearchCategoryEvidence.MembershipEvidence::productId)
+                    .containsExactlyElementsOf(candidates);
+            assertThat(categorySql).hasValue(2);
+            if (status == 409) {
+                assertThat(body.path("code").asText()).isEqualTo("SEARCH_RESTART_REQUIRED");
+                assertThat(body.has("items") || body.has("nextCursor")).isFalse();
+                assertThat(priceSubjects).isEmpty();
+                return null;
+            }
+            var required = requiredPrices.stream()
+                    .map(reference -> new Subject(reference.productReference(), reference.variantReference()))
+                    .toList();
+            assertThat(required).doesNotHaveDuplicates();
+            assertThat(priceSubjects).hasSize(2);
+            assertThat(priceSubjects.getFirst()).containsExactlyInAnyOrderElementsOf(required);
+            assertThat(priceSubjects.getLast()).containsExactlyElementsOf(priceSubjects.getFirst());
+            assertThat(priceBatches).hasSize(2).allSatisfy(batch -> {
+                assertThat(batch.subjectObservations()).isEqualTo(required.size());
+                assertThat(batch.resultRows()).isEqualTo(required.size());
+                assertThat(batch.matchedRows()).isEqualTo(required.size() * 3);
+                assertThat(batch.projectedBytes()).isBetween(1, required.size() * 1024);
+            });
+            assertThat(priceSubjects.stream().mapToInt(List::size).sum()).isLessThanOrEqualTo(4200);
+            assertThat(sequence).containsExactly(SearchStorefrontProducts.Phase.CURSOR,
+                    SearchStorefrontProducts.Phase.PRODUCT_A,
+                    SearchStorefrontProducts.Phase.CATEGORY_PRE, SearchStorefrontProducts.Phase.PRICING_B,
+                    SearchStorefrontProducts.Phase.PRODUCT_C, SearchStorefrontProducts.Phase.CATEGORY_POST,
+                    SearchStorefrontProducts.Phase.PRICING_D, SearchStorefrontProducts.Phase.CURSOR,
+                    SearchStorefrontProducts.Phase.ENCODING);
+            assertThat(throughEncoding.get()).isBetween(0L, TimeUnit.MILLISECONDS.toNanos(500));
+            assertThat(returned).containsExactlyElementsOf(expected).doesNotHaveDuplicates();
+            return cursor;
+        }
+
+        private String csv(List<String> values) {
+            return String.join(",", values);
+        }
+    }
+
+    private void seedDensePrices(List<Product> population,
+            java.util.function.ToIntBiFunction<Product, ProductVariant> price) {
+        var subjects = new java.util.ArrayList<Object[]>();
+        var heads = new java.util.ArrayList<Object[]>();
+        var audits = new java.util.ArrayList<Object[]>();
+        for (var product : population) {
+            for (var variant : product.variants()) {
+                var operation = UUID.randomUUID();
+                subjects.add(new Object[]{variant.id().value(), product.id().value(), operation.toString()});
+                heads.add(new Object[]{variant.id().value(), product.id().value(), operation.toString(),
+                        price.applyAsInt(product, variant)});
+                audits.add(new Object[]{operation, product.id().value(), variant.id().value(), operation.toString(),
+                        UUID.randomUUID()});
+            }
+        }
+        assertThat(subjects).hasSize(2100);
+        // Seed controlled evidence in one transaction using the actual Pricing integrity constraints.
+        var pricingJdbc = new org.springframework.jdbc.core.JdbcTemplate(priceTestDataSource);
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            pricingJdbc.batchUpdate("INSERT INTO pricing.base_price_subject VALUES (?,?,?)", subjects);
+            pricingJdbc.batchUpdate("""
+                    INSERT INTO pricing.base_price_revision
+                        (variant_reference,product_reference,revision,previous_revision,kind,amount,currency)
+                    VALUES (?,?,?,null,'ASSIGN',?,'ZAR')
+                    """, heads);
+            pricingJdbc.batchUpdate("""
+                    INSERT INTO pricing.base_price_operation_audit
+                        (operation_id,product_reference,variant_reference,action,revision,actor,
+                         independent_approval_required,product_lifecycle,product_revision,correlation,
+                         decision_reference,assignment_reference,assurance_reference)
+                    VALUES (?,?,?,'INITIALIZE',?,?,false,'DRAFT','test-revision','price-density',
+                            'test-decision','test-assignment','test-assurance')
+                    """, audits);
+        });
+    }
+
     private org.springframework.http.ResponseEntity<JsonNode> measuredPricePage(String label, String criteria,
             int first, int population, SearchWorkload workload, AtomicInteger projected,
             List<SearchBasePriceEvidence.Accounting> counts, AtomicReference<Thread> worker,
@@ -642,6 +954,17 @@ class StorefrontSearchIntegrationTest extends ControlledPublicationFixture {
                 label, response.getStatusCode().value(), httpDuration, windows,
                 workload.retrievedRows().get(), projected.get(), counts.size(), counts, workerJoined);
 
+        String inputCursor = criteria.contains("&cursor=") ? criteria.substring(criteria.indexOf("&cursor=") + 8) : "-";
+        String outputCursor = response.getBody().path("nextCursor").asText("-");
+        var returned = response.getBody().path("items").findValuesAsText("productId");
+        var expectedIds = population == 100 ? java.util.stream.IntStream.range(first, first + 50)
+                .mapToObj(index -> "price-dense-%03d".formatted(index)).toList() : List.<String>of();
+        System.out.printf("PRICE evidence\t%s\t%d\t%d\t%d\t%d\t%s\t%d\t%d\t%d\t%s\t%s\t%s\t%s%n",
+                label, response.getStatusCode().value(), windows.stream().mapToInt(Integer::intValue).sum(),
+                workload.retrievedRows().get(), projected.get(), windows, counts.size(),
+                counts.stream().mapToInt(SearchBasePriceEvidence.Accounting::subjectObservations).sum(),
+                serverThroughEncoding.get(), workerJoined, String.join(",", expectedIds), String.join(",", returned),
+                inputCursor + " -> " + outputCursor);
         return response;
     }
 
@@ -685,14 +1008,14 @@ class StorefrontSearchIntegrationTest extends ControlledPublicationFixture {
             assertThat(value.generation()).isNotNegative();
         });
         assertThat(jdbc.sql("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1")
-                .query(String.class).single()).isEqualTo("29.1");
+                .query(String.class).single()).isEqualTo("31");
 
         jdbc.sql("CREATE DATABASE price_witness_v29_upgrade").update();
         var source = new org.springframework.jdbc.datasource.DriverManagerDataSource(POSTGRESQL.getJdbcUrl()
                 .replace("/" + POSTGRESQL.getDatabaseName(), "/price_witness_v29_upgrade"),
                 POSTGRESQL.getUsername(), POSTGRESQL.getPassword());
         org.flywaydb.core.Flyway.configure().dataSource(source).target("29").load().migrate();
-        var upgrade = org.flywaydb.core.Flyway.configure().dataSource(source).load();
+        var upgrade = org.flywaydb.core.Flyway.configure().dataSource(source).target("29.1").load();
         assertThat(upgrade.migrate().migrationsExecuted).isOne();
         assertThat(upgrade.info().current().getVersion().getVersion()).isEqualTo("29.1");
         upgrade.validate();
@@ -2034,9 +2357,13 @@ class StorefrontSearchIntegrationTest extends ControlledPublicationFixture {
             List<Integer> windows, AtomicInteger retrievedRows) {}
 
     private SearchWorkload measureSearchWorkload() {
+        return measureSearchWorkload(java.util.function.UnaryOperator.identity());
+    }
+
+    private SearchWorkload measureSearchWorkload(java.util.function.UnaryOperator<String> variantQuery) {
         var retrievedRows = new java.util.concurrent.atomic.AtomicInteger();
         var measuredJdbc = org.mockito.Mockito.mock(JdbcClient.class, org.mockito.AdditionalAnswers.delegatesTo(jdbc));
-        org.mockito.Mockito.doAnswer(invocation -> measureVariantQuery(invocation.getArgument(0), retrievedRows))
+        org.mockito.Mockito.doAnswer(invocation -> measureVariantQuery(variantQuery.apply(invocation.getArgument(0)), retrievedRows))
                 .when(measuredJdbc).sql(org.mockito.ArgumentMatchers.contains("CROSS JOIN LATERAL"));
         var persistence = new com.enterprise.fashion.ecommerce.product.adapter.out.persistence.PostgresProductPersistenceAdapter(
                 aggregateTemplate, measuredJdbc);
@@ -2229,6 +2556,10 @@ class StorefrontSearchIntegrationTest extends ControlledPublicationFixture {
     }
 
     private Product maximumFootwearProduct(String identifier) throws Exception {
+        return maximumFootwearProduct(identifier, new ProductContent("Shoe", "Black shoe"));
+    }
+
+    private Product maximumFootwearProduct(String identifier, ProductContent content) throws Exception {
         var id = new ProductId(identifier);
         var draft = new Product(id, ProductFamily.FOOTWEAR, ProductAttributeStandard.INITIAL, true, true);
         products.create(draft);
@@ -2244,7 +2575,7 @@ class StorefrontSearchIntegrationTest extends ControlledPublicationFixture {
                     new VariantConfiguration(ProductFamily.FOOTWEAR, ProductAttributeStandard.INITIAL,
                             true, true, size, new ProductColour("BLACK")), null, null));
         }
-        updates.update(new UpdateDraftProduct.Command(id, draft.revision(), new ProductContent("Shoe", "Black shoe"),
+        updates.update(new UpdateDraftProduct.Command(id, draft.revision(), content,
                 variants, List.of(media)));
         var published = products.load(id).orElseThrow();
         bindings.bind(new BindProductImageAssociation.Command(id, published.revision(), media.id(), published.revision(),

@@ -120,6 +120,37 @@ class ModuleArchitectureTest {
     }
 
     @Test
+    void controlledCategoryIsOwnerLocalAndHasNoCrossOwnerDependencies() {
+        String category = ROOT_PACKAGE + ".category";
+        // Category has no production composition outside itself, except for Search using the Category-owned API
+        noClasses().that().resideOutsideOfPackage(category + "..")
+                .and().resideOutsideOfPackage(ROOT_PACKAGE + ".search..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        category + ".domain..", category + ".adapter..",
+                        category + ".application.port.out..", category + ".application.operation..",
+                        category + ".application.query..")
+                .as("Category internals remain owner-local and have no production composition (except Search using the API)")
+                .check(PRODUCTION_CLASSES);
+        // Search may only depend on category.application.api, not on Category internals
+        noClasses().that().resideInAPackage(ROOT_PACKAGE + ".search..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        category + ".domain..", category + ".adapter..",
+                        category + ".application.port.out..", category + ".application.operation..",
+                        category + ".application.query..")
+                .as("Search may only use the Category-owned API, not Category internals")
+                .check(PRODUCTION_CLASSES);
+        // Category has no cross-owner dependencies
+        noClasses().that().resideInAPackage(category + "..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        ROOT_PACKAGE + ".product..", ROOT_PACKAGE + ".pricing..",
+                        ROOT_PACKAGE + ".inventory..", ROOT_PACKAGE + ".identity..",
+                        ROOT_PACKAGE + ".customer..", ROOT_PACKAGE + ".search..",
+                        ROOT_PACKAGE + ".cart..", ROOT_PACKAGE + ".checkout..")
+                .as("Category has no cross-owner dependencies")
+                .check(PRODUCTION_CLASSES);
+    }
+
+    @Test
     void cartIntentHasNoCrossOwnerDependencyOrProductionComposition() {
         noClasses().that().resideInAPackage(ROOT_PACKAGE + ".cart..")
                 .should().dependOnClassesThat().resideInAnyPackage(ROOT_PACKAGE + ".product..",

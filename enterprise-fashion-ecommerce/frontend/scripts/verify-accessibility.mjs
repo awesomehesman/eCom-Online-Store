@@ -104,6 +104,8 @@ let buffer = '';
 const pending = new Map();
 const eventWaiters = new Map();
 const integratedRequests = new Map();
+const integratedNavigation = new Map();
+const integratedCheckout = new Map();
 const browserDiagnostics = [];
 chrome.on('error', error => { for (const p of pending.values()) p.reject(error); });
 chrome.stdio[4].on('data', chunk => {
@@ -116,11 +118,15 @@ chrome.stdio[4].on('data', chunk => {
       if (message.method === 'Network.requestWillBeSent') {
         const url = new URL(data.request.url);
         if (url.pathname === '/api/v1/search/products') integratedRequests.set(data.requestId, { url, method: data.request.method });
+        if (url.pathname === '/api/v1/search/categories') integratedNavigation.set(data.requestId, { url, method: data.request.method });
+        if (url.pathname === '/api/v1/checkout') integratedCheckout.set(data.requestId, { url, method: data.request.method });
       } else if (message.method === 'Network.responseReceived') {
-        const request = integratedRequests.get(data.requestId);
+        const request = integratedRequests.get(data.requestId) ?? integratedNavigation.get(data.requestId)
+          ?? integratedCheckout.get(data.requestId);
         if (request) request.response = data.response;
       } else if (message.method === 'Network.loadingFinished') {
-        const request = integratedRequests.get(data.requestId);
+        const request = integratedRequests.get(data.requestId) ?? integratedNavigation.get(data.requestId)
+          ?? integratedCheckout.get(data.requestId);
         if (request) request.complete = true;
       } else if (message.method === 'Runtime.consoleAPICalled' || message.method === 'Runtime.exceptionThrown') {
         browserDiagnostics.push(JSON.stringify(data));
@@ -1045,6 +1051,7 @@ async function verifyIntegratedPrice() {
       message:await evaluate("document.getElementById('price-feedback').textContent")};
   };
   const toggle = async (commandFile, acknowledgement) => {
+    await rm(join(state, acknowledgement), {force:true});
     await writeFile(join(state, commandFile), '');
     const deadline = performance.now() + 5000;
     while (!(await stat(join(state, acknowledgement)).catch(() => null))) {
@@ -1191,6 +1198,352 @@ async function verifyIntegratedPrice() {
       [...range(20,21), prefix + 'missing', prefix + 'withdrawn']);
     assert.equal(last.nextCursor, null);
     return {rendered:await rendered(), cursorVersion:version(page.nextCursor)};
+  });
+  const category = element('category-id');
+  const selectCategory = label => evaluate("(() => { const control = " + category
+    + "; const option = Array.from(control.options).find(item => item.textContent.trim() === "
+    + JSON.stringify(label) + "); if (!option) throw Error('Category label missing'); control.value = option.value;"
+    + " control.dispatchEvent(new Event('change', {bubbles:true})); })()");
+  let coats;
+  let evening;
+  const openSearch = async () => {
+    await command('Page.navigate', {url: base + '/search'}, session);
+    await ready('Search products');
+  };
+  const navigation = async (index, label, status) => {
+    let entry;
+    const deadline = performance.now() + 10000;
+    do {
+      entry = [...integratedNavigation.entries()][index];
+      if (entry?.[1].response && entry[1].complete) break;
+      assert.ok(performance.now() < deadline, 'Category navigation HTTP observation timed out');
+      await delay(20);
+    } while (true);
+    const [requestId, observed] = entry;
+    const wire = await command('Network.getResponseBody', {requestId}, session);
+    const body = JSON.parse(wire.body);
+    wireRows.push([label, observed.method, '[]', observed.response.status,
+      (body.items ?? []).map(item => item.categoryId + ':' + item.label).join(','), ''].join('\t'));
+    assert.equal(observed.method, 'GET');
+    assert.equal(observed.url.search, '');
+    assert.equal(observed.response.status, status);
+    return body;
+  };
+  await run('E3-C01', async () => {
+    await size(1280, 900);
+    await writeFile(join(state, 'category-hold'), '');
+    const first = integratedNavigation.size;
+    try {
+      await openSearch();
+      await waitFor("document.getElementById('category-feedback').textContent.includes('Loading categories')");
+      assert.equal(await evaluate(category + '.labels[0].textContent'), 'Category');
+      assert.equal(await evaluate("document.getElementById('category-feedback').getAttribute('role')"), 'status');
+      assert.equal(await evaluate(category + '.options[0].textContent'), 'All categories');
+      await screenshot('category-loading-desktop');
+    } finally {
+      await rm(join(state, 'category-hold'), {force:true});
+    }
+    const body = await navigation(first, 'E3-C01', 200);
+    assert.equal(body.coverage, 'COMPLETE');
+    assert.deepEqual(body.items.map(item => item.label), ['Coats', 'Evening wear']);
+    [coats, evening] = body.items.map(item => item.categoryId);
+    await waitFor(category + '.options.length === 3');
+    await evaluate(element('max-price') + '.focus()');
+    await key('Tab', 'Tab', 9);
+    assert.equal(await active(), 'product-search-category-id');
+    const outline = await evaluate('getComputedStyle(document.activeElement).outlineStyle');
+    const brandSpacing = await evaluate("getComputedStyle(document.documentElement).getPropertyValue('--store-space').trim()");
+    assert.equal(outline, 'solid');
+    assert.ok(brandSpacing);
+    const before = integratedRequests.size;
+    await key('ArrowDown', 'ArrowDown', 40);
+    await key('Escape', 'Escape', 27);
+    assert.equal(integratedRequests.size, before);
+    await screenshot('category-desktop');
+    return {labels:body.items.map(item => item.label), focus:await active(), outline, brandSpacing};
+  });
+  await run('E3-C02', async () => {
+    await size(320, 740);
+    const before = integratedRequests.size;
+    await selectCategory('Coats');
+    assert.equal(integratedRequests.size, before);
+    const first = await request('E3-C02', apply, {categoryId:coats, q:null}, range(0,19));
+    assert.equal(version(first.nextCursor), 4);
+    await waitFor('!!' + button('Remove category: Coats'));
+    await screenshot('category-applied-mobile-320');
+    assert.ok((await viewport()).scrollWidth <= 320);
+    await selectCategory('Evening wear');
+    const last = await request('E3-C02', () => press('Show next products'),
+      {categoryId:coats,cursor:first.nextCursor}, range(20,21));
+    assert.equal(last.nextCursor, null);
+    await request('E3-C02-empty-enabled-root', apply, {categoryId:evening,cursor:null}, []);
+    return {width:(await viewport()).width, continuedWith:'Coats', emptyRoot:'Evening wear'};
+  });
+  await run('E3-C03', async () => {
+    await reset();
+    await type('query','pricebrowser');
+    await type('min-price','25');
+    await type('max-price','25');
+    await select('family','Apparel');
+    await select('size','Apparel:M');
+    await select('colour','BLACK');
+    await select('sort','name-asc');
+    await selectCategory('Coats');
+    const combined = {q:'pricebrowser',size:'Apparel:M',colour:'BLACK',sort:'name-asc',minPrice:'25',maxPrice:'25'};
+    await request('E3-C03', apply, {...combined,categoryId:coats}, [id(0)]);
+    await request('E3-C03-removal', () => press('Remove category: Coats'),
+      {...combined,categoryId:null,cursor:null}, [id(0)]);
+    await reset();
+    for (const name of ['category-id','query','min-price','max-price']) assert.equal(await value(name), '');
+    assert.equal(await value('sort'), 'product-id-asc');
+    return {categoryRemoved:true, unrelatedCriteriaPreserved:true, reset:true};
+  });
+  await run('E3-C04', async () => {
+    await toggle('category-unavailable','category-unavailable-set');
+    const before = integratedNavigation.size;
+    await openSearch();
+    const failure = await navigation(before, 'E3-C04', 503);
+    assert.equal(failure.code, 'CATEGORY_NAVIGATION_UNAVAILABLE');
+    await waitFor("document.getElementById('category-feedback').textContent.includes('temporarily unavailable')");
+    await screenshot('category-unavailable-mobile-320');
+    await toggle('category-recover','category-recovered');
+    const retry = integratedNavigation.size;
+    await press('Try categories again');
+    await navigation(retry, 'E3-C04-retry', 200);
+    await waitFor(category + '.options.length === 3');
+    return {failure:503,retry:200};
+  });
+  const menu = "document.querySelector('header nav[aria-label=\"Storefront discovery\"] details')";
+  const routePath = id => '/categories/' + id;
+  const chooseCategory = async label => {
+    await waitFor('!!' + menu);
+    if (!await evaluate(menu + '.open')) {
+      await evaluate(menu + '.querySelector("summary").focus()');
+      await key('Enter','Enter',13);
+    }
+    const link = 'Array.from(' + menu + '.querySelectorAll("a")).find(a => a.textContent.trim() === '
+      + JSON.stringify(label) + ')';
+    await waitFor('!!' + link);
+    await evaluate(link + '.focus()');
+    assert.equal(await evaluate('document.activeElement.textContent.trim()'), label);
+    assert.equal(await evaluate('getComputedStyle(document.activeElement).outlineStyle'), 'solid');
+    await key('Enter','Enter',13);
+  };
+  await run('F-01-navigation-and-category-route', async () => {
+    await size(1280, 900);
+    await command('Page.navigate', {url:base}, session);
+    await ready('Welcome to the storefront');
+    await waitFor(menu + '.querySelectorAll("li").length === 2');
+    const index = integratedNavigation.size;
+    assert.deepEqual(await evaluate('Array.from(' + menu + '.querySelectorAll("a"), a => a.textContent.trim())'),
+      ['Coats', 'Evening wear']);
+    await evaluate(menu + '.querySelector("summary").focus()');
+    await key('Enter','Enter',13);
+    assert.equal(await evaluate(menu + '.open'), true);
+    await screenshot('browse-navigation-desktop');
+    const first = await request('F-01', () => chooseCategory('Coats'), {categoryId:coats,q:null}, range(0,19));
+    assert.equal(version(first.nextCursor), 4);
+    await ready('Coats');
+    await waitFor("document.title === 'Coats | Storefront'");
+    assert.equal(await evaluate('location.pathname'), routePath(coats));
+    assert.equal(await evaluate('document.activeElement.id'), 'main-content');
+    assert.equal(integratedNavigation.size, index);
+    assert.equal(await evaluate("document.querySelector('main h1').textContent"), 'Coats');
+    await screenshot('browse-category-desktop');
+    return {labels:['Coats','Evening wear'],focus:await active(),requestsReused:true,title:'Coats | Storefront'};
+  });
+  await run('F-02-mobile-direct-refresh-history', async () => {
+    await size(320,740);
+    await request('F-02-direct', () => command('Page.navigate', {url:base + routePath(coats)}, session),
+      {categoryId:coats,cursor:null}, range(0,19));
+    await ready('Coats');
+    await request('F-02-refresh', () => command('Page.reload', {}, session), {categoryId:coats,cursor:null}, range(0,19));
+    await ready('Coats');
+    await evaluate(menu + '.querySelector("summary").focus()');
+    await key('Enter','Enter',13);
+    assert.equal(await evaluate(menu + '.open'),true);
+    const dimensions = await viewport();
+    assert.equal(dimensions.width,320);
+    assert.ok(dimensions.scrollWidth <= 320);
+    await screenshot('browse-navigation-mobile-320');
+    await request('F-02-switch', () => chooseCategory('Evening wear'), {categoryId:evening,cursor:null}, []);
+    await ready('Evening wear');
+    await waitFor("document.querySelector('main [aria-labelledby=search-results-heading] [role=status]').textContent.includes('No products match')");
+    await request('F-02-back', () => evaluate('history.back()'), {categoryId:coats,cursor:null}, range(0,19));
+    await ready('Coats');
+    assert.equal(await evaluate('location.pathname'), routePath(coats));
+    await request('F-02-forward', () => evaluate('history.forward()'), {categoryId:evening,cursor:null}, []);
+    await ready('Evening wear');
+    assert.equal(await evaluate('location.pathname'), routePath(evening));
+    await screenshot('browse-empty-mobile-320');
+    return {width:dimensions.width, direct:true, refresh:true, back:'Coats', forward:'Evening wear'};
+  });
+  await run('F-03-fixed-criteria-and-pagination', async () => {
+    const first = await request('F-03-open', () => chooseCategory('Coats'), {categoryId:coats,cursor:null},range(0,19));
+    await request('F-03-next', () => press('Show next products'), {categoryId:coats,cursor:first.nextCursor},range(20,21));
+    await type('query','pricebrowser');
+    await type('min-price','25');
+    await type('max-price','25');
+    await select('family','Apparel');
+    await select('size','Apparel:M');
+    await select('colour','BLACK');
+    await select('sort','name-asc');
+    const combined = {categoryId:coats,q:'pricebrowser',size:'Apparel:M',colour:'BLACK',sort:'name-asc',
+      minPrice:'25',maxPrice:'25',cursor:null};
+    await request('F-03-combined',apply,combined,[id(0)]);
+    await request('F-03-removal',() => press('Remove colour: Black'),{...combined,colour:null},[id(0)]);
+    await request('F-03-reset',reset,{categoryId:coats,q:null,size:null,colour:null,sort:null,minPrice:null,maxPrice:null,cursor:null},range(0,19));
+    assert.equal(await evaluate('location.pathname'), routePath(coats));
+    assert.equal(await evaluate("document.querySelector('#product-search-category-id')"),null);
+    await screenshot('browse-category-mobile-320');
+    return {exactSameVariant:true,retainedCategory:true,paginated:true};
+  });
+  await run('F-04-unavailable-navigation-and-invalid-route', async () => {
+    await toggle('category-unavailable','category-unavailable-set');
+    const before = integratedNavigation.size;
+    const searches = integratedRequests.size;
+    await command('Page.navigate', {url:base + routePath(coats)}, session);
+    const unavailable = await navigation(before, 'F-04-unavailable', 503);
+    assert.equal(unavailable.code,'CATEGORY_NAVIGATION_UNAVAILABLE');
+    await waitFor("document.querySelector('main')?.textContent.includes('Category information could not be confirmed')");
+    assert.equal(integratedRequests.size,searches);
+    await toggle('category-recover','category-recovered');
+    const retry = integratedNavigation.size;
+    await request('F-04-retry',async () => {
+      await press('Try category again');
+      await navigation(retry, 'F-04-navigation-recovered', 200);
+    },{categoryId:coats,cursor:null},range(0,19));
+    const after = integratedRequests.size;
+    await command('Page.navigate', {url:base + routePath('malformed')}, session);
+    await waitFor("document.querySelector('main')?.textContent.includes('This category link is invalid')");
+    await command('Page.navigate', {url:base + routePath('00000000-0000-4000-8000-000000000003')}, session);
+    await waitFor("document.querySelector('main')?.textContent.includes('This category is unavailable')");
+    assert.equal(integratedRequests.size,after);
+    return {navigationFailure:503,recovered:true,malformedAndUnknownRequests:0};
+  });
+  await run('E3-C05', async () => {
+    await command('Page.navigate', {url: base + '/cart'}, session);
+    await ready('Cart');
+    await waitFor("!!document.querySelector('#cart-access')");
+    await evaluate("(() => { const input = document.querySelector('#cart-access'); input.value = "
+      + JSON.stringify(process.env.COMMERCIAL_CART_SECRET)
+      + "; input.dispatchEvent(new Event('input', {bubbles:true})); })()");
+    await press('Open controlled Cart');
+    await waitFor("document.querySelector('main').textContent.includes('Your Cart is empty.')");
+    await openSearch();
+    await waitFor(category + '.options.length === 3');
+    await selectCategory('Coats');
+    await request('E3-C05',apply,{categoryId:coats},range(0,19));
+    await evaluate("document.querySelector('main ul a').focus()");
+    await key('Enter','Enter',13);
+    await ready('Price Coat 00');
+    assert.equal(await evaluate('location.pathname'), '/products/' + id(0));
+    await request('F-05-purchase-category', () => chooseCategory('Coats'), {categoryId:coats,cursor:null}, range(0,19));
+    await ready('Coats');
+    await evaluate("document.querySelector('main ul a').focus()");
+    await key('Enter','Enter',13);
+    await ready('Price Coat 00');
+    const variant = id(0) + '-m';
+    await waitFor("!!document.querySelector('#product-variant option[value=" + variant + "]')");
+    await evaluate("(() => { const input = document.querySelector('#product-variant'); input.value = "
+      + JSON.stringify(variant) + "; input.dispatchEvent(new Event('change', {bubbles:true})); })()");
+    await press('Add to Cart');
+    await waitFor("document.querySelector('main').textContent.includes('Cart change confirmed.')");
+    await command('Page.navigate', {url: base + '/cart'}, session);
+    await ready('Cart');
+    await waitFor("document.querySelector('main').textContent.includes('Saved intended quantity: 1')");
+    return {product:id(0),variant,cartConfirmed:true};
+  });
+  await run('E4-Checkout', async () => {
+    const link = "Array.from(document.querySelectorAll('main a')).find(a => a.pathname === '/checkout')";
+    await waitFor('!!' + link);
+    const beforeHandoff = integratedCheckout.size;
+    await evaluate(link + '.focus()');
+    await key('Enter', 'Enter', 13);
+    await ready('Controlled Checkout');
+    const variant = id(0) + '-m';
+    let attemptId;
+    const checkoutResponse = async (index, expectedAction) => {
+      const deadline = performance.now() + 10000;
+      while (performance.now() < deadline) {
+        const entry = [...integratedCheckout.entries()][index];
+        if (!entry?.[1].response || !entry[1].complete) {
+          await delay(20);
+          continue;
+        }
+        index++;
+        const [requestId, observed] = entry;
+        const body = JSON.parse((await command('Network.getResponseBody', {requestId}, session)).body);
+        if (body.action === 'OBSERVE' && expectedAction !== 'OBSERVE') continue;
+        assert.equal(observed.method, 'POST');
+        assert.equal(observed.response.status, 200);
+        assert.equal(body.action, expectedAction);
+        return {body, nextIndex:index};
+      }
+      assert.fail('Checkout HTTP observation timed out for ' + expectedAction);
+    };
+    const {body:initial} = await checkoutResponse(beforeHandoff, 'OBSERVE');
+    assert.equal(initial.attempt, null);
+    const assertAttempt = ({attempt}, action, expectedStatus) => {
+      assert.ok(attempt, 'Checkout response did not return an attempt');
+      assert.equal(attempt.status, expectedStatus);
+      attemptId ??= attempt.id;
+      assert.equal(attempt.id, attemptId);
+      const lines = attempt.lines.map(({productId, variantId, quantity}) => ({productId, variantId, quantity}));
+      assert.deepEqual(lines, [{productId:id(0), variantId:variant, quantity:1}]);
+      if (['INITIATED', 'CANCELLED'].includes(expectedStatus)) assert.equal(attempt.lines[0].basePrice, null);
+      else assert.match(attempt.lines[0].basePrice, /^25(?:[.]0+)?$/);
+      wireRows.push(['E4-Checkout', 'POST', JSON.stringify({action,attemptStatus:expectedStatus}),
+        200, lines.map(line => line.productId + '/' + line.variantId).join(','), ''].join('\t'));
+    };
+    const observeCheckout = async (action, label, expectedStatus) => {
+      const count = integratedCheckout.size;
+      await press(label);
+      const {body} = await checkoutResponse(count, action);
+      assertAttempt(body, action, expectedStatus);
+    };
+    await waitFor('!!' + button('Begin Checkout') + ' && !' + button('Begin Checkout') + '.disabled');
+    const count = integratedCheckout.size;
+    await press('Begin Checkout');
+    const initiated = await checkoutResponse(count, 'INITIATE');
+    assertAttempt(initiated.body, 'INITIATE', 'INITIATED');
+    const reviewed = await checkoutResponse(initiated.nextIndex, 'OBSERVE');
+    assertAttempt(reviewed.body, 'OBSERVE', 'ACKNOWLEDGEMENT_REQUIRED');
+    await observeCheckout('ACKNOWLEDGE', 'Acknowledge Base Prices', 'READY');
+    await waitFor("document.querySelector('main').textContent.includes('Controlled readiness confirmed')");
+    await screenshot('category-checkout');
+    await observeCheckout('CANCEL', 'Cancel Checkout', 'CANCELLED');
+    await waitFor("document.querySelector('main').textContent.includes('No unresolved holds remain')");
+    return {product:id(0), variant, states:['INITIATED','ACKNOWLEDGEMENT_REQUIRED','READY','CANCELLED']};
+  });
+  await run('E3-C06', async () => {
+    await openSearch();
+    await waitFor(category + '.options.length === 3');
+    await selectCategory('Coats');
+    await type('query','pricebrowser');
+    await request('E3-C06-current',apply,{categoryId:coats,q:'pricebrowser'},range(0,19));
+    await toggle('category-withdraw','category-withdrawn');
+    const count = integratedNavigation.size;
+    await request('E3-C06-withdrawn',() => press('Show next products'),{categoryId:coats,q:'pricebrowser'},[],400);
+    await navigation(count, 'E3-C06-refresh', 200);
+    await waitFor("document.getElementById('search-feedback').textContent.includes('selected category is unavailable')");
+    await waitFor('!!' + button('Remove category: Coats'));
+    assert.deepEqual(await rendered(),[]);
+    return {withdrawn:400,unchangedKeyword:await value('query'),staleItems:0};
+  });
+  await run('F-06-withdrawn-category-route', async () => {
+    const before = integratedNavigation.size;
+    const searches = integratedRequests.size;
+    await command('Page.navigate', {url:base + routePath(coats)}, session);
+    const body = await navigation(before, 'F-06-withdrawn', 200);
+    assert.deepEqual(body.items.map(item => item.categoryId), [evening]);
+    await waitFor("document.querySelector('main')?.textContent.includes('This category is unavailable')");
+    assert.equal(await evaluate('location.pathname'), routePath(coats));
+    assert.equal(integratedRequests.size, searches);
+    assert.deepEqual(await rendered(),[]);
+    assert.equal(await evaluate(menu + '.querySelectorAll("li a").length'),1);
+    await screenshot('browse-withdrawn-mobile-320');
+    return {routePreserved:true,remainingCategory:'Evening wear',broadenedRequests:0};
   });
   await run('B21', async () => {
     const unexpected = browserDiagnostics.filter(line => {

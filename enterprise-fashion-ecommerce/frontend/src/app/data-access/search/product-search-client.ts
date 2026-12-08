@@ -36,6 +36,8 @@ export interface ProductSearchCriteria {
   readonly sort?: SearchSort;
   readonly minPrice?: string;
   readonly maxPrice?: string;
+  /** Category ID filter (must be v4 UUID). */
+  readonly categoryId?: string;
 }
 
 /**
@@ -120,6 +122,17 @@ export function validatePriceBounds(minPrice: string | undefined, maxPrice: stri
 export interface ProductSearchRequest extends ProductSearchCriteria {
   readonly pageSize: number;
   readonly cursor: string | null;
+}
+
+/**
+ * Validates a Category ID against the v4 UUID format.
+ * Returns true if the value is a valid v4, variant 2 UUID.
+ */
+export function validateCategoryId(value: string): boolean {
+  if (value === '') return true; // Empty means no category filter
+  // v4 UUID pattern: xxxxxxxx-xxxx-4xxx-[89ab]xxx-xxxxxxxxxxxx
+  const v4UuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  return v4UuidPattern.test(value);
 }
 
 export interface SearchMatch {
@@ -220,10 +233,69 @@ function readProblem(error: unknown): SearchObservation {
   return { kind: problem[1] };
 }
 
+export interface SearchCategoryOption {
+  readonly categoryId: string;
+  readonly label: string;
+}
+
+export type CategoryNavigation = { readonly kind: 'available'; readonly items: readonly SearchCategoryOption[] }
+  | { readonly kind: 'empty' | 'unavailable' | 'malformed' };
+
+function navigation(text: unknown): CategoryNavigation {
+  const parsed = readJson(text, 65_536);
+  const value = parsed?.value;
+  if (!shape(value, ['items', 'coverage']) || value['coverage'] !== 'COMPLETE'
+      || !Array.isArray(value['items']) || value['items'].length > 100
+      || parsed?.fields !== 2 + 2 * value['items'].length) return { kind: 'malformed' };
+  const items: SearchCategoryOption[] = [];
+  const ids = new Set<string>();
+  const labels = new Set<string>();
+  for (const item of value['items'] as unknown[]) {
+    if (!shape(item, ['categoryId', 'label'])) return { kind: 'malformed' };
+    const id = item['categoryId'];
+    const label = item['label'];
+    if (typeof id !== 'string' || id.length !== 36 || id !== id.toLowerCase() || !validateCategoryId(id)
+        || ids.has(id) || typeof label !== 'string' || label.trim() !== label || label.includes('  ')
+        || label.normalize('NFC') !== label || [...label].length > 80 || new TextEncoder().encode(label).length > 320
+        || !/^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$/u.test(label) || !/[\p{L}\p{N}]/u.test(label)) {
+      return { kind: 'malformed' };
+    }
+    const key = label.toLowerCase().normalize('NFC');
+    if (labels.has(key)) return { kind: 'malformed' };
+    ids.add(id);
+    labels.add(key);
+    items.push({ categoryId: id, label });
+  }
+  return items.length ? { kind: 'available', items } : { kind: 'empty' };
+}
+
 /** Anonymous Search boundary. Observations are presentation evidence only. */
 @Injectable()
 export class ProductSearchClient {
   private readonly http = inject(HttpClient);
+
+  categories(): Observable<CategoryNavigation> {
+    return this.http.get('/api/v1/search/categories', {
+      observe: 'response', responseType: 'text', credentials: 'omit', cache: 'no-store',
+      headers: { Accept: 'application/json, application/problem+json', 'Cache-Control': 'no-store' },
+    }).pipe(
+      map(response => response.status === 200 && safeHeaders(response.headers, 'application/json')
+        && response.headers.get('Referrer-Policy') === 'no-referrer'
+        ? navigation(response.body) : { kind: 'malformed' as const }),
+      catchError((error: unknown) => {
+        if (!(error instanceof HttpErrorResponse) || error.status === 0) return of({ kind: 'unavailable' as const });
+        const parsed = readJson(error.error, 4096);
+        const value = parsed?.value;
+        return of(error.status === 503 && safeHeaders(error.headers, 'application/problem+json')
+          && error.headers.get('Referrer-Policy') === 'no-referrer' && parsed?.fields === 5
+          && shape(value, ['type', 'title', 'status', 'code', 'correlationId']) && value['type'] === 'about:blank'
+          && value['title'] === 'Service Unavailable' && value['status'] === 503
+          && value['code'] === 'CATEGORY_NAVIGATION_UNAVAILABLE'
+          && value['correlationId'] === error.headers.get('X-Correlation-ID')
+          ? { kind: 'unavailable' as const } : { kind: 'malformed' as const });
+      }),
+    );
+  }
 
   search(request: ProductSearchRequest): Observable<SearchObservation> {
     const params: Record<string, string> = {};
@@ -231,6 +303,8 @@ export class ProductSearchClient {
     if (request.size !== undefined) params['size'] = request.size;
     if (request.colour !== undefined) params['colour'] = request.colour;
     if (request.sort !== undefined) params['sort'] = request.sort;
+    // Category filter
+    if (request.categoryId !== undefined) params['categoryId'] = request.categoryId;
     // Price bounds: include currency exactly once when either bound is present
     const hasPrice = request.minPrice !== undefined || request.maxPrice !== undefined;
     if (hasPrice) {

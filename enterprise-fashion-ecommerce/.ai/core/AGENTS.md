@@ -1,9 +1,9 @@
 ---
 title: AGENTS
-version: 1.1.1
+version: 1.1.2
 status: Approved
 owner: Engineering
-last_updated: 2026-08-12
+last_updated: 2026-12-07
 applies_to:
   - Codex
   - Kiro
@@ -1558,7 +1558,15 @@ Contributors should apply these practices unless a more specific approved standa
 
 Quality gates are mandatory controls that determine whether a change may progress to review, merge, release, or production.
 
-### 27.1 Specification gate
+### 27.1 Controlled development gate
+
+The adopted [DEC-0050](../../specifications/decisions/DEC-0050-lean-controlled-development-and-integration.md) amendments apply to controlled development on `feat/category-taxonomy-and-management` once the canonical clauses and Category entry requirements are synchronized. Repository-wide effectivity requires authorized integration.
+
+**Controlled development.** Once this amendment is effective, standing founder authorization covers routine controlled development within established Product direction and existing ownership and security boundaries. It covers specifications, contracts, implementation, and tests for one coherent functional increment. Before coding, capture its scope, owners, testable criteria, isolated execution boundary, open choices and applicable hard prerequisites. Keep that information in an existing specification, Decision Record or PR. Keep draft assumptions visible and reversible.
+
+Controlled development uses isolated synthetic inputs and authority, with controlled-only wiring excluded from normal runtime and no live effects. It must preserve effective architecture, ownership, authorization, data and dependency controls. When design choices affect correctness, define a testable bounded choice before its implementation. Work that requires a change to an effective control or an explicit pre-implementation approval remains gated. Unresolved risk blocks the affected work where containment is insufficient. No production data, live credentials, real payments, operational grants, public exposure or deployment is authorized by this provision. An explicit scope exclusion still binds unless changed by its accountable authority.
+
+Outside the effective DEC-0050 scope, the preceding specification gate applies:
 
 Before implementation begins:
 
@@ -1604,6 +1612,8 @@ Before merge:
 - Migrations are safe for the intended deployment sequence.
 - Rollout and rollback guidance exists where required.
 
+Under DEC-0050, keep existing checks and review requirements. A single functional PR may contain related producers, consumers, contracts and migrations when the complete increment is reviewable, independently safe to merge, and qualified against develop. An intermediate PR or merge is required only when an effective compatibility, rollout, ownership or assurance dependency makes it necessary. Before merge, all applicable policy and contract approvals, required human reviews, CI, migration safety, branch protection and integration authorization must be satisfied. Governance and implementation may become effective together at authorized integration where no binding requirement calls for earlier effectivity. Review the combined end-to-end behavior, including failure and rollback, before approval.
+
 ### 27.5 Release gate
 
 Before a release is promoted:
@@ -1627,6 +1637,8 @@ Before production enablement:
 - Smoke Tests pass.
 - Monitoring is active.
 - A responsible owner is available during the agreed observation period.
+
+Keep the existing release and production criteria. Production release authorizes promotion of a specific artifact. Operational activation authorizes actual use of a capability in a named environment, with applicable authority providers, live data and exposure. Keep the capability disabled where activation is pending. If deployment itself activates a route, grants authority, performs a consequential migration or creates a live effect, satisfy the applicable activation gate before deployment. An activation decision and production release approval may share a milestone, with evidence for each.
 
 ### 27.7 Gate exceptions
 
@@ -1677,7 +1689,7 @@ Split work into independently reviewable increments. Identify migration order, f
 
 ### 28.5 Implementation
 
-Implement the smallest complete vertical slice that satisfies the approved scope. Keep business logic at the correct boundary and maintain documentation alongside code.
+Implement the smallest complete vertical slice that satisfies the authorized scope. Keep business logic at the correct boundary and maintain documentation alongside code. Plan around the smallest complete and independently reviewable functional increment. Apply §27.1 to controlled work and §§27.3–27.4 to adopted policy and integration. Record evidence once and link to it from the decision, contract or PR where needed.
 
 ### 28.6 Verification
 
@@ -2015,3 +2027,4 @@ Where guidance conflicts, this document governs contributor behaviour. Technolog
 | 1.0.0   | 2026-08-05 | Approved | Completed the foundational AI Engineering Constitution, including governance, engineering philosophy, repository standards, delivery lifecycle, quality gates, and contributor responsibilities. |
 | 1.1.0   | 2026-08-12 | Approved | Clarified formal Exception precedence and DAST execution, aligned technology examples with Architecture, normalized Product Variant, Stock Reservation, Database Transaction, Smoke Test, and Outbox Pattern terminology, and corrected Decision Record scope after the core consistency audit. |
 | 1.1.1   | 2026-08-12 | Approved | Aligned the canonical API Problem Details reference to RFC 9457 after final core freeze validation. |
+| 1.1.2 | 2026-12-07 | Approved | Synchronized DEC-0050 controlled development, integration, activation and release, with branch-local and repository-wide effectivity distinguished. |

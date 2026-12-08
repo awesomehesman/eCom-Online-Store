@@ -1,3 +1,5 @@
+import { NgComponentOutlet } from '@angular/common';
+import { categoryNavigationComponent } from '../search-composition';
 import { ChangeDetectionStrategy, Component, ElementRef, Signal, ViewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { filter, map } from 'rxjs';
@@ -6,12 +8,13 @@ import { NavigationEnd, Router, RouterLink, RouterLinkActive } from '@angular/ro
 @Component({
   selector: 'app-storefront-shell',
   standalone: true,
-  imports: [RouterLink, RouterLinkActive],
+  imports: [RouterLink, RouterLinkActive, NgComponentOutlet],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './storefront-shell.component.html',
   styleUrl: './storefront-shell.component.scss',
 })
 export class StorefrontShell {
+  protected readonly categoryNavigation = categoryNavigationComponent;
   protected readonly skipDestination: Signal<string>;
 
   constructor(router: Router) {

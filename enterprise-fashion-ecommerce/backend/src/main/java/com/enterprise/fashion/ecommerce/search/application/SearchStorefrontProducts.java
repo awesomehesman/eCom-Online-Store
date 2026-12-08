@@ -11,14 +11,21 @@ import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.UUID;
 
+import com.enterprise.fashion.ecommerce.category.application.api.SearchCategoryEvidence;
 import com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence;
-import com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence.*;
+import com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence.Accounting;
+import com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence.Reference;
+import com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence.Batch;
+import com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence.Current;
+import com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence.Missing;
+import com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence.Withdrawn;
+import com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence.Unresolved;
 
 public final class SearchStorefrontProducts {
     public sealed interface Result permits Page, Failure {}
     public enum Failure implements Result { INVALID, RESTART, UNAVAILABLE, ERROR }
     public record Match(String productId, String name) {}
-    public enum Phase { PRODUCT_A, PRICING_B, PRODUCT_C, PRICING_D, MATCHING_SORTING, CURSOR, ENCODING }
+    public enum Phase { CATEGORY_PRE, PRODUCT_A, PRICING_B, PRODUCT_C, PRICING_D, CATEGORY_POST, MATCHING_SORTING, CURSOR, ENCODING }
 
     @FunctionalInterface
     public interface Measurements {
@@ -35,18 +42,27 @@ public final class SearchStorefrontProducts {
     private final SearchQueryNormalizer normalizer = new SearchQueryNormalizer();
     private final SearchableProductSource source;
     private final SearchBasePriceEvidence prices;
+    private final SearchCategoryEvidence categories;
     private final Measurements measurements;
     private final SearchCursorCodec cursors = new SearchCursorCodec();
 
-    public SearchStorefrontProducts(SearchableProductSource source) { this(source, null, (phase, elapsed) -> { }); }
+    public SearchStorefrontProducts(SearchableProductSource source) {
+        this(source, null, null, (phase, elapsed) -> { });
+    }
 
     public SearchStorefrontProducts(SearchableProductSource source, SearchBasePriceEvidence prices) {
-        this(source, prices, (phase, elapsed) -> { });
+        this(source, prices, null, (phase, elapsed) -> { });
     }
 
     public SearchStorefrontProducts(SearchableProductSource source, SearchBasePriceEvidence prices, Measurements measurements) {
+        this(source, prices, null, measurements);
+    }
+
+    public SearchStorefrontProducts(SearchableProductSource source, SearchBasePriceEvidence prices,
+            SearchCategoryEvidence categories, Measurements measurements) {
         this.source = source;
         this.prices = prices;
+        this.categories = categories;
         this.measurements = java.util.Objects.requireNonNull(measurements);
     }
 
@@ -69,11 +85,18 @@ public final class SearchStorefrontProducts {
 
     public Result search(String query, String size, String colour, String sort, String minPrice, String maxPrice,
             String currency, int pageSize, String cursor, long deadlineNanos) {
+        return search(query, size, colour, sort, minPrice, maxPrice, currency, null, pageSize, cursor, deadlineNanos);
+    }
+
+    public Result search(String query, String size, String colour, String sort, String minPrice, String maxPrice,
+            String currency, String categoryId, int pageSize, String cursor, long deadlineNanos) {
         List<String> terms;
         SearchCursorCodec.Cursor continuation;
         PriceSearchBounds bounds;
+        UUID parsedCategoryId = null;
         if (pageSize < 1 || pageSize > 50) return Failure.INVALID;
         boolean filtered = size != null || colour != null;
+        boolean categoryFiltered = categoryId != null;
         String effectiveSort = sort == null ? "product-id-asc" : sort;
         if ((!effectiveSort.equals("product-id-asc") && !effectiveSort.equals("name-asc"))
                 || (colour != null && !colour.equals("BLACK"))
@@ -81,28 +104,55 @@ public final class SearchStorefrontProducts {
                         "Apparel:(XS|S|M|L|XL|XXL|XXXL)|Footwear:UK:([3-9](\\.5)?|1[0-2](\\.5)?|13)|Accessories:ONE_SIZE"))) {
             return Failure.INVALID;
         }
+        // Validate categoryId format if present
+        if (categoryFiltered) {
+            if (categories == null) return Failure.INVALID;
+            try {
+                parsedCategoryId = UUID.fromString(categoryId);
+                if (!parsedCategoryId.toString().equals(categoryId)
+                        || parsedCategoryId.version() != 4 || parsedCategoryId.variant() != 2) {
+                    return Failure.INVALID;
+                }
+            } catch (IllegalArgumentException invalid) {
+                return Failure.INVALID;
+            }
+        }
         try {
             bounds = PriceSearchBounds.parse(minPrice, maxPrice, currency);
-            if ((bounds != null && prices == null) || (query == null && !filtered && bounds == null)) {
+            if ((bounds != null && prices == null)
+                    || (query == null && !filtered && bounds == null && !categoryFiltered)) {
                 return Failure.INVALID;
             }
             terms = query == null ? List.of() : normalizer.terms(query);
             long cursorStart = System.nanoTime();
             continuation = cursors.decode(cursor);
             measure(Phase.CURSOR, cursorStart);
+            // Reject v4 cursor when no category filter is provided (future version unknown to this request type)
+            if (continuation != null && continuation.version() == 4 && !categoryFiltered) {
+                return Failure.INVALID;
+            }
         } catch (IllegalArgumentException invalid) {
             return Failure.INVALID;
         }
-        int version = bounds != null ? 3 : (filtered || effectiveSort.equals("name-asc") ? 2 : 1);
+        // Version selection: 4 for category, 3 for price, 2 for filtered/sorted, 1 for basic
+        int version = categoryFiltered ? 4 : (bounds != null ? 3 : (filtered || effectiveSort.equals("name-asc") ? 2 : 1));
         try {
             if (expired(deadlineNanos)) return Failure.UNAVAILABLE;
+
+            // Category-filtered search uses owner observation for membership evidence
+            SearchCategoryEvidence.Batch categoryBefore = null;
+            SearchCategoryAccounting categoryAccounting = null;
+            long categoryNavRevision = 0;
             SearchableProductSource.PriceObservation priceObservation = null;
             List<SearchableProductSource.ProductDescription> items;
-            if (bounds == null) {
+
+            if (bounds == null && !categoryFiltered) {
+                // Basic or filtered search without Price or Category
                 var observed = source.read(deadlineNanos, filtered);
                 if (observed.isEmpty() || expired(deadlineNanos)) return Failure.UNAVAILABLE;
                 items = observed.orElseThrow();
             } else {
+                // Price-filtered or Category-filtered search requires observePrice source
                 long started = System.nanoTime();
                 var observation = source.observePrice(UUID.randomUUID(), deadlineNanos);
                 measure(Phase.PRODUCT_A, started);
@@ -110,16 +160,57 @@ public final class SearchStorefrontProducts {
                 priceObservation = observation.orElseThrow();
                 items = priceObservation.products();
                 if (!validPriceCandidates(items)) return Failure.UNAVAILABLE;
+
+                // Category PRE-observation: observe membership before filtering
+                if (categoryFiltered) {
+                    categoryAccounting = new SearchCategoryAccounting(parsedCategoryId,
+                            items.stream().map(SearchableProductSource.ProductDescription::productId).toList());
+                    var categoryResult = categoryBatch(categoryAccounting, Phase.CATEGORY_PRE, deadlineNanos);
+                    if (categoryResult instanceof SearchCategoryEvidence.Batch batch) {
+                        // Category must be ENABLED for discovery
+                        if (!batch.navigation().eligibleForDiscovery()) {
+                            return Failure.INVALID;
+                        }
+                        categoryBefore = batch;
+                        categoryNavRevision = batch.navigation().revision();
+                    } else {
+                        return switch (categoryResult) {
+                            case SearchCategoryEvidence.InvalidRequest ignored -> Failure.INVALID;
+                            case SearchCategoryEvidence.Denied ignored -> Failure.INVALID;
+                            case SearchCategoryEvidence.Unavailable ignored -> Failure.UNAVAILABLE;
+                            case SearchCategoryEvidence.CleanupUnconfirmed ignored -> throw new SearchableProductSource.CleanupUnconfirmed();
+                            default -> Failure.UNAVAILABLE;
+                        };
+                    }
+                }
             }
+
             long matching = System.nanoTime();
             var matches = new ArrayList<Match>();
             var subjectsByMatch = new LinkedHashMap<Match, List<Reference>>();
             boolean sortByName = effectiveSort.equals("name-asc");
             var nameKeys = new HashMap<String, byte[]>();
+
+            // Build a lookup for Category membership if filtering
+            var categoryMemberSet = new HashSet<String>();
+            if (categoryFiltered && categoryBefore != null) {
+                for (var membership : categoryBefore.memberships()) {
+                    if (membership.memberOf(parsedCategoryId)) {
+                        categoryMemberSet.add(membership.productId());
+                    }
+                }
+            }
+
             for (var item : items) {
                 if (expired(deadlineNanos)) return Failure.UNAVAILABLE;
+
+                // Apply Category filter: skip products not in the Category
+                if (categoryFiltered && !categoryMemberSet.contains(item.productId())) continue;
+
+                // Apply Size/Colour filter for non-Price flows
                 if (filtered && bounds == null && item.variants().stream()
                         .noneMatch(variant -> matchesAttributes(variant, size, colour))) continue;
+
                 String name = normalizer.normalize(item.name());
                 String description = normalizer.normalize(item.description());
                 if (terms.stream().allMatch(term -> name.contains(term) || description.contains(term))) {
@@ -134,24 +225,53 @@ public final class SearchStorefrontProducts {
                     if (sortByName) nameKeys.put(item.productId(), name.getBytes(StandardCharsets.UTF_8));
                 }
             }
+
             if (bounds != null) {
                 measure(Phase.MATCHING_SORTING, matching);
-                if (!resolvePrices(priceObservation, subjectsByMatch, bounds, matches, deadlineNanos)) {
+                if (!resolvePrices(priceObservation, subjectsByMatch, bounds, matches, categoryFiltered,
+                        categoryAccounting, categoryBefore, deadlineNanos)) {
+                    return Failure.UNAVAILABLE;
+                }
+                matching = System.nanoTime();
+            } else if (categoryFiltered && priceObservation != null) {
+                // Category-only filtering (no Price): revalidate Category after Product C
+                measure(Phase.MATCHING_SORTING, matching);
+                long started = System.nanoTime();
+                boolean current = priceObservation.current().getAsBoolean();
+                measure(Phase.PRODUCT_C, started);
+                if (!current || expired(deadlineNanos)) return Failure.UNAVAILABLE;
+
+                // Category POST-observation: revalidate membership
+                var categoryAfter = categoryBatch(categoryAccounting, Phase.CATEGORY_POST, deadlineNanos);
+                if (categoryAfter instanceof SearchCategoryEvidence.CleanupUnconfirmed) {
+                    throw new SearchableProductSource.CleanupUnconfirmed();
+                }
+                if (!(categoryAfter instanceof SearchCategoryEvidence.Batch after)) return Failure.UNAVAILABLE;
+                if (!SearchCategoryAccounting.navigationMatches(categoryBefore, after)
+                        || !SearchCategoryAccounting.membershipsMatch(categoryBefore, after)) {
                     return Failure.UNAVAILABLE;
                 }
                 matching = System.nanoTime();
             }
+
             matches.sort(sortByName
                     ? Comparator.comparing((Match match) -> nameKeys.get(match.productId()),
                             Arrays::compareUnsigned).thenComparing(ORDER)
                     : ORDER);
             measure(Phase.MATCHING_SORTING, matching);
+
             long cursorStart = System.nanoTime();
             byte[] marker = switch (version) {
                 case 1 -> cursors.marker(terms, pageSize, matches);
                 case 2 -> cursors.filteredMarker(terms, size, colour, effectiveSort, pageSize, matches);
-                default -> cursors.priceMarker(terms, size, colour, bounds.canonicalMinimum(),
+                case 3 -> cursors.priceMarker(terms, size, colour, bounds.canonicalMinimum(),
                         bounds.canonicalMaximum(), effectiveSort, pageSize, matches);
+                case 4 -> bounds != null
+                        ? cursors.categoryPriceMarker(terms, size, colour, categoryId, categoryNavRevision,
+                                bounds.canonicalMinimum(), bounds.canonicalMaximum(), effectiveSort, pageSize, matches)
+                        : cursors.categoryMarker(terms, size, colour, categoryId, categoryNavRevision,
+                                effectiveSort, pageSize, matches);
+                default -> throw new IllegalStateException("Unknown cursor version");
             };
             int start = 0;
             if (continuation != null) {
@@ -172,8 +292,13 @@ public final class SearchStorefrontProducts {
         }
     }
 
+    /**
+     * Resolves prices with optional Category revalidation.
+     */
     private boolean resolvePrices(SearchableProductSource.PriceObservation observation,
-            LinkedHashMap<Match, List<Reference>> candidates, PriceSearchBounds bounds, List<Match> matches, long deadline) {
+            LinkedHashMap<Match, List<Reference>> candidates, PriceSearchBounds bounds, List<Match> matches,
+            boolean categoryFiltered, SearchCategoryAccounting categoryAccounting,
+            SearchCategoryEvidence.Batch categoryBefore, long deadline) {
         var subjects = candidates.values().stream().flatMap(List::stream).toList();
         var accounting = new SearchPriceAccounting(subjects);
         Batch before = null;
@@ -186,6 +311,21 @@ public final class SearchStorefrontProducts {
         boolean current = observation.current().getAsBoolean();
         measure(Phase.PRODUCT_C, started);
         if (!current || expired(deadline)) return false;
+
+        // Category POST-observation: revalidate between Product C and Pricing D
+        if (categoryFiltered) {
+            var categoryAfter = categoryBatch(categoryAccounting, Phase.CATEGORY_POST, deadline);
+            if (categoryAfter instanceof SearchCategoryEvidence.CleanupUnconfirmed) {
+                throw new SearchableProductSource.CleanupUnconfirmed();
+            }
+            if (!(categoryAfter instanceof SearchCategoryEvidence.Batch after)) return false;
+            if (!SearchCategoryAccounting.navigationMatches(categoryBefore, after)
+                    || !SearchCategoryAccounting.membershipsMatch(categoryBefore, after)) {
+                return false;
+            }
+            if (expired(deadline)) return false;
+        }
+
         if (subjects.isEmpty()) return true;
         Batch after = priceBatch(subjects, accounting, Phase.PRICING_D, deadline);
         if (after == null || !before.entries().equals(after.entries()) || expired(deadline)) return false;
@@ -211,6 +351,17 @@ public final class SearchStorefrontProducts {
         return !expired(deadline);
     }
 
+    private SearchCategoryEvidence.Result categoryBatch(SearchCategoryAccounting accounting, Phase phase, long deadline) {
+        if (expired(deadline) || !accounting.reserve()) return new SearchCategoryEvidence.Unavailable();
+        long started = System.nanoTime();
+        var result = categories.observe(accounting.categoryId(), accounting.productIds(), deadline);
+        measure(phase, started);
+        if (result instanceof SearchCategoryEvidence.Batch batch && (expired(deadline) || !accounting.accept(batch))) {
+            return new SearchCategoryEvidence.Unavailable();
+        }
+        return result;
+    }
+
     private Batch priceBatch(List<Reference> subjects, SearchPriceAccounting accounting, Phase phase, long deadline) {
         if (expired(deadline) || !accounting.reserve()) return null;
         long started = System.nanoTime();
@@ -218,9 +369,9 @@ public final class SearchStorefrontProducts {
         measure(phase, started);
         if (result == null) return null;
         return switch (result) {
-            case CleanupUnconfirmed ignored -> throw new SearchableProductSource.CleanupUnconfirmed();
-            case InvalidRequest ignored -> null;
-            case Unavailable ignored -> null;
+            case SearchBasePriceEvidence.CleanupUnconfirmed ignored -> throw new SearchableProductSource.CleanupUnconfirmed();
+            case SearchBasePriceEvidence.InvalidRequest ignored -> null;
+            case SearchBasePriceEvidence.Unavailable ignored -> null;
             case Batch batch -> {
                 if (expired(deadline) || !accounting.accept(batch)) yield null;
                 try {

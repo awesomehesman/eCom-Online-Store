@@ -81,12 +81,42 @@ class ProductCatalogueHttpIntegrationTest {
                 org.springframework.web.servlet.function.support.RouterFunctionMapping.class).values()) {
             assertThat(mapping.getHandler(request)).isNull();
         }
+        var navigation = new org.springframework.mock.web.MockHttpServletRequest("GET", "/api/v1/search/categories");
+        org.springframework.web.util.ServletRequestPathUtils.parseAndCache(navigation);
+        for (var mapping : context.getBeansOfType(
+                org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping.class).values()) {
+            assertThat(mapping.getHandler(navigation)).isNull();
+        }
+        for (var mapping : context.getBeansOfType(
+                org.springframework.web.servlet.function.support.RouterFunctionMapping.class).values()) {
+            assertThat(mapping.getHandler(navigation)).isNull();
+        }
         assertThat(context.containsBean("searchRoutes")).isFalse();
+        assertThat(context.getBeansOfType(
+                ControlledProductPublicationIntegrationTest.SearchCleanupFixture.class)).isEmpty();
         assertThat(context.getBeansOfType(
                 com.enterprise.fashion.ecommerce.product.application.usecase.ProductPublicationOperations.class)).isEmpty();
         assertThat(context.getBeansOfType(
                 com.enterprise.fashion.ecommerce.product.application.usecase.ProductPublicationOperations.Authority.class)).isEmpty();
         http.perform(get(path).param("q", "linen")).andExpect(status().is4xxClientError());
+    }
+
+    @Test
+    void normalRuntimeHasNoCategoryCreationOrObservationAuthority() {
+        assertThat(context.getBeansOfType(
+                com.enterprise.fashion.ecommerce.category.application.operation.CreateCategory.class)).isEmpty();
+        assertThat(context.getBeansOfType(
+                com.enterprise.fashion.ecommerce.category.application.operation.ObserveCategoryReference.class)).isEmpty();
+        assertThat(context.getBeansOfType(
+                com.enterprise.fashion.ecommerce.category.application.port.out.CategoryAuthorizationPort.class)).isEmpty();
+        assertThat(context.getBeansOfType(
+                com.enterprise.fashion.ecommerce.category.application.operation.CategoryLifecycleOperations.class)).isEmpty();
+        assertThat(context.getBeansOfType(
+                com.enterprise.fashion.ecommerce.category.application.api.SearchCategoryEvidence.class)).isEmpty();
+        assertThat(context.getBeansOfType(
+                com.enterprise.fashion.ecommerce.category.application.query.ObserveSearchCategoryEvidence.Authority.class)).isEmpty();
+        assertThat(context.getBeansOfType(
+                com.enterprise.fashion.ecommerce.product.adapter.out.persistence.ObserveClassificationProductReference.class)).isEmpty();
     }
 
     @Test
