@@ -1,6 +1,6 @@
-<h1>Search products</h1>
+@if (!fixedCategory()) { <h1>Search products</h1> }
 @let current = state();
-<form class="store-panel" (submit)="submit($event)" aria-label="Product search" novalidate>
+<form class="store-panel" (submit)="submit($event)" [attr.aria-label]="fixedCategory() ? 'Category product filters' : 'Product search'" novalidate>
   <label for="product-search-query">Search term</label>
   <input #query id="product-search-query" type="search" autocomplete="off" spellcheck="false" maxlength="320"
          aria-describedby="search-hint search-feedback" [value]="draftKeyword()" (input)="draftKeyword.set(query.value)"
@@ -61,6 +61,25 @@
   </div>
   <p id="price-hint">Enter prices as digits with an optional decimal point. Both fields are optional.</p>
   <p id="price-feedback" role="alert" aria-atomic="true">{{ priceErrorMessage() }}</p>
+  @if (!fixedCategory()) {
+  <div class="category-controls">
+    <label for="product-search-category-id">Category</label>
+    <select #category id="product-search-category-id" [value]="draftCategoryId()"
+            (change)="changeCategory(category.value)" aria-describedby="category-feedback">
+      <option value="" [selected]="!draftCategoryId()">All categories</option>
+      @if (draftCategoryUnavailable()) {
+        <option [value]="draftCategoryId()" selected disabled>Selected category unavailable</option>
+      }
+      @for (option of categoryOptions(); track option.categoryId) {
+        <option [value]="option.categoryId" [selected]="option.categoryId === draftCategoryId()">{{ option.label }}</option>
+      }
+    </select>
+    <p id="category-feedback" role="status" aria-atomic="true">{{ categoryFeedback() }}</p>
+    @if (navigation().kind === 'unavailable' || navigation().kind === 'malformed') {
+      <button type="button" (click)="refreshCategories()">Try categories again</button>
+    }
+  </div>
+  }
   <div class="search-actions store-actions">
     <button type="submit">Apply Filters</button>
     <button type="button" (click)="clear()">Reset All</button>
@@ -89,6 +108,9 @@
           <button type="button" (click)="removeFilter('maxPrice')">Remove max price: R{{ criteria.maxPrice }}</button>
         }
       }
+      @if (criteria.categoryId && !fixedCategory()) {
+        <button type="button" (click)="removeFilter('categoryId')">Remove category: {{ appliedCategoryLabel() }}</button>
+      }
     </div>
   }
   <p role="status" aria-atomic="true">{{ status(current) }}</p>
@@ -104,7 +126,7 @@
     }
   } @else if (current.kind === 'restart') {
     <button type="button" (click)="restart()">Restart Search</button>
-  } @else if (current.kind === 'throttled' || current.kind === 'unavailable' || current.kind === 'error') {
+  } @else if (current.kind === 'throttled' || current.kind === 'unavailable' || current.kind === 'error' || current.kind === 'category-stale') {
     <button type="button" (click)="retry()">Try Search again</button>
   }
 </section>

@@ -19,7 +19,8 @@ final class SearchCursorCodec {
             throw new IllegalArgumentException("Invalid Search cursor");
         }
         byte[] bytes = Base64.getUrlDecoder().decode(value);
-        if (bytes.length < 34 || (bytes[0] != 1 && bytes[0] != 2 && bytes[0] != 3) || !encodeBytes(bytes).equals(value)) {
+        if (bytes.length < 34 || (bytes[0] != 1 && bytes[0] != 2 && bytes[0] != 3 && bytes[0] != 4)
+                || !encodeBytes(bytes).equals(value)) {
             throw new IllegalArgumentException("Invalid Search cursor");
         }
         String anchor = new String(bytes, 1, bytes.length - 33, StandardCharsets.US_ASCII);
@@ -55,6 +56,28 @@ final class SearchCursorCodec {
             List<SearchStorefrontProducts.Match> matches) {
         return marker("storefront-product-price-filter-v3", terms, pageSize,
                 List.of(size == null ? "" : size, colour == null ? "" : colour, min, max, "ZAR", sort), matches);
+    }
+
+    /**
+     * Creates a v4 cursor marker for Category-filtered search results.
+     * Binds the Category ID, navigation revision, and all filter criteria.
+     */
+    byte[] categoryMarker(List<String> terms, String size, String colour, String categoryId, long navigationRevision,
+            String sort, int pageSize, List<SearchStorefrontProducts.Match> matches) {
+        return marker("storefront-product-category-filter-v4", terms, pageSize,
+                List.of(size == null ? "" : size, colour == null ? "" : colour, categoryId,
+                        Long.toString(navigationRevision), sort), matches);
+    }
+
+    /**
+     * Creates a v4 cursor marker for combined Category and Price filtered search results.
+     */
+    byte[] categoryPriceMarker(List<String> terms, String size, String colour, String categoryId,
+            long navigationRevision, String min, String max, String sort, int pageSize,
+            List<SearchStorefrontProducts.Match> matches) {
+        return marker("storefront-product-category-price-filter-v4", terms, pageSize,
+                List.of(size == null ? "" : size, colour == null ? "" : colour, categoryId,
+                        Long.toString(navigationRevision), min, max, "ZAR", sort), matches);
     }
 
     private byte[] marker(String scope, List<String> terms, int pageSize, List<String> criteria,

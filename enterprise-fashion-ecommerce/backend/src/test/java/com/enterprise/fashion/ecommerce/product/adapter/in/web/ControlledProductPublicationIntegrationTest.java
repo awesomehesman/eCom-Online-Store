@@ -1,6 +1,10 @@
 package com.enterprise.fashion.ecommerce.product.adapter.in.web;
 
 import java.awt.image.BufferedImage;
+import com.enterprise.fashion.ecommerce.category.adapter.in.web.StorefrontCategoryNavigation;
+import com.enterprise.fashion.ecommerce.category.adapter.out.persistence.PostgresCategoryLifecycleStore;
+import com.enterprise.fashion.ecommerce.category.application.operation.CategoryLifecycleOperations;
+import com.enterprise.fashion.ecommerce.category.application.query.ObserveSearchCategoryEvidence;
 import com.enterprise.fashion.ecommerce.payment.domain.model.Payment;
 import com.enterprise.fashion.ecommerce.payment.application.usecase.ExecutePayment;
 import com.enterprise.fashion.ecommerce.payment.adapter.out.synthetic.DurableSyntheticPaymentAdapter;
@@ -265,6 +269,7 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
             servePriceSearchFixture(state, port);
             return;
         }
+        cleanupFixture.installNavigation(categoryNavigation(scope -> isSearchNavigation(scope)));
         var legacyPublications = new java.util.LinkedHashMap<Product, UUID>();
         Product first = null;
         UUID firstAcceptance = null;
@@ -416,12 +421,31 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
     @org.springframework.beans.factory.annotation.Autowired
     private BasePricePersistencePort priceBrowserPersistence;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private DataSource navigationDataSource;
+
+    private static boolean isSearchNavigation(CategoryLifecycleOperations.Scope scope) {
+        return scope.equals(new CategoryLifecycleOperations.Scope("search-category-navigation", "CONTROLLED",
+                CategoryLifecycleOperations.Action.OBSERVE_ROOTS, null, null, null, null, 0, "SEARCH_CATEGORY_SELECTOR"));
+    }
+
+    private StorefrontCategoryNavigation categoryNavigation(java.util.function.Predicate<CategoryLifecycleOperations.Scope> canRead) {
+        var store = new PostgresCategoryLifecycleStore(navigationDataSource);
+        return new StorefrontCategoryNavigation(categoryOperations(store, scope -> canRead.test(scope) ? scope : null));
+    }
+
     private void servePriceSearchFixture(Path state, String port) throws Exception {
+        UUID coats = createAndEnableCategory("Coats");
+        createAndEnableCategory("Evening wear");
+        createCategory("Hidden fixture");
+        var navigationAvailable = new java.util.concurrent.atomic.AtomicBoolean(true);
         for (int index = 0; index < 22; index++) {
             String id = "price-fixture-%02d".formatted(index);
             boolean multiple = index < 3;
             var product = demoProduct(state, port, id, "Price Coat %02d".formatted(index), multiple, "pricebrowser");
             publish(product);
+            assignProductToCategory(id, coats);
+            if (index == 0) commercial.stock(product.id(), new ProductVariantId(id + "-m"));
             commercial.price(product.id(), new ProductVariantId(id + (multiple ? "-m" : "-one")),
                     BasePriceAuthorizationPort.Action.INITIALIZE, null, index == 1 ? "80" : index == 2 ? "20" : "25");
             if (index == 1) commercial.price(product.id(), new ProductVariantId(id + "-l"),
@@ -437,14 +461,37 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
         var owner = new com.enterprise.fashion.ecommerce.pricing.application.query.ObserveSearchBasePrices(
                 priceBrowserPersistence, transactionManager);
         var unavailable = new java.util.concurrent.atomic.AtomicBoolean();
-        cleanupFixture.installPrice((subjects, deadline) -> unavailable.get()
-                ? new com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence.Unavailable()
-                : owner.observe(subjects, deadline), (phase, elapsed) -> { }, json);
+        var categoryStore = new PostgresCategoryLifecycleStore(navigationDataSource);
+        var lifecycle = categoryOperations(categoryStore,
+                scope -> navigationAvailable.get() && isSearchNavigation(scope) ? scope : null);
+        var reads = categoryReadTransaction();
+        var evidence = new ObserveSearchCategoryEvidence(lifecycle.sharedAdmission(), request ->
+                request.principal().equals("search-category-evidence") && request.taxonomy().equals("CONTROLLED")
+                        && request.action() == CategoryLifecycleOperations.Action.OBSERVE_BATCH
+                        && request.purpose().equals("SEARCH_CATEGORY_FILTER") ? request : null, categoryStore, reads);
+        var search = new SearchStorefrontProducts(new ProductSearchSourceAdapter(new PostgresSearchableProductRead(operations, jdbc)),
+                (subjects, deadline) -> unavailable.get()
+                        ? new com.enterprise.fashion.ecommerce.pricing.application.api.SearchBasePriceEvidence.Unavailable()
+                        : owner.observe(subjects, deadline), evidence, (phase, elapsed) -> { });
+        cleanupFixture.installCategorySearch(new StorefrontSearchController(search, json, cleanupFixture.telemetry));
+        cleanupFixture.installNavigation(new StorefrontCategoryNavigation(lifecycle));
         try {
             Files.writeString(state.resolve("backend.tmp"), Integer.toString(backendPort));
             Files.move(state.resolve("backend.tmp"), state.resolve("backend-port"), StandardCopyOption.ATOMIC_MOVE);
             long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
             while (!Files.exists(state.resolve("stop")) && System.nanoTime() < deadline) {
+                if (Files.deleteIfExists(state.resolve("category-unavailable"))) {
+                    navigationAvailable.set(false);
+                    Files.writeString(state.resolve("category-unavailable-set"), "");
+                }
+                if (Files.deleteIfExists(state.resolve("category-recover"))) {
+                    navigationAvailable.set(true);
+                    Files.writeString(state.resolve("category-recovered"), "");
+                }
+                if (Files.deleteIfExists(state.resolve("category-withdraw"))) {
+                    withdrawCategory(coats);
+                    Files.writeString(state.resolve("category-withdrawn"), "");
+                }
                 if (Files.deleteIfExists(state.resolve("price-unavailable"))) {
                     unavailable.set(true);
                     Files.writeString(state.resolve("price-unavailable-set"), "");
@@ -599,7 +646,7 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
                 POSTGRESQL.getUsername(), POSTGRESQL.getPassword());
         org.flywaydb.core.Flyway.configure().dataSource(source).target("24").load().migrate();
         var upgrade = org.flywaydb.core.Flyway.configure().dataSource(source).load();
-        assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(6); // V25 through V29.1
+        assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(8); // V25 through V31
         upgrade.validate();
         assertThat(JdbcClient.create(source).sql("SELECT count(*) FROM checkout.attempt_revision").query(Long.class).single())
                 .isZero();
@@ -3067,6 +3114,7 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
         final SearchRequestTelemetry telemetry = new SearchRequestTelemetry();
         final AtomicReference<PostgresSearchableProductRead> override = new AtomicReference<>();
         private final AtomicReference<StorefrontSearchController> workload = new AtomicReference<>();
+        private final AtomicReference<StorefrontCategoryNavigation> navigation = new AtomicReference<>();
         private final PostgresSearchableProductRead normal;
         private final java.util.function.Function<SearchCleanupExercise, PostgresSearchableProductRead> instrument;
 
@@ -3102,6 +3150,18 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
             assertThat(workload.compareAndSet(null, endpoint)).isTrue();
         }
 
+        void installCategorySearch(StorefrontSearchController endpoint) {
+            assertThat(workload.compareAndSet(null, endpoint)).isTrue();
+        }
+
+        void installNavigation(StorefrontCategoryNavigation controller) {
+            navigation.set(controller);
+        }
+
+        void removeNavigation() {
+            navigation.set(null);
+        }
+
         void removeWorkload() {
             workload.set(null);
         }
@@ -3114,6 +3174,9 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
             return RouterFunctions.route().GET(StorefrontSearchController.PATH, request -> {
                 var isolatedWorkload = workload.get();
                 return (isolatedWorkload == null ? endpoint : isolatedWorkload).get(request);
+            }).GET(StorefrontCategoryNavigation.PATH, request -> {
+                var controller = navigation.get();
+                return controller == null ? ServerResponse.notFound().build() : controller.get(request);
             }).build();
         }
 
@@ -3267,7 +3330,7 @@ class ControlledProductPublicationIntegrationTest extends ControlledPublicationF
         @Bean
         @org.springframework.core.annotation.Order(1)
         SecurityFilterChain searchSecurity(HttpSecurity http) throws Exception {
-            return http.securityMatcher(StorefrontSearchController.PATH)
+            return http.securityMatcher(StorefrontSearchController.PATH, StorefrontCategoryNavigation.PATH)
                     .securityContext(AbstractHttpConfigurer::disable)
                     .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                     .requestCache(AbstractHttpConfigurer::disable)

@@ -1,9 +1,9 @@
 ---
 title: DECISIONS
-version: 1.0.126
+version: 1.0.135
 status: Approved
 owner: Architecture
-last_updated: 2026-12-05
+last_updated: 2026-12-08
 authoritative: true
 review_cycle: Quarterly
 ---
@@ -125,7 +125,7 @@ These labels are organizational categories for this index. They do not create ne
 
 Each decision record MUST have exactly one current record status:
 
-- **Proposed**: submitted for review but not authoritative or approved for implementation.
+- **Proposed**: submitted for review and non-authoritative. Proposed content grants no implementation authority. The AGENTS §27.1 standing controlled-development provision may cover isolated evaluation and implementation against a draft assumption where its conditions and effectivity are satisfied.
 - **Accepted**: approved by the required authority and current unless superseded or changed through governance.
 - **Rejected**: considered and declined; it is not authority.
 - **Superseded**: replaced by a later Accepted decision identified by stable reference.
@@ -276,6 +276,8 @@ Approval MUST match the decision's authority and impact:
 
 High-Risk or cross-cutting decisions MAY require multiple approvers. Pull-request approval alone is sufficient only when the required authorities are represented and the approval evidence is durable and discoverable.
 
+One attributable disposition may record multiple internal capacities for a coherent functional increment. Identify each exercised capacity, policy or contract version, scope, conditions and evidence. Record actual human and independent review separately from accountable approval, linking to evidence rather than duplicating it. The same individual’s appointments do not establish independence.
+
 ## 18. Decision Review
 
 A decision record SHOULD be reviewed for:
@@ -298,6 +300,8 @@ Review depth MUST be proportional to Risk, cost, blast radius, and difficulty of
 An Accepted decision is effective on its stated effective date or, when no separate date is given, on its acceptance date. Acceptance authorizes the direction within the decision's authority; it does not claim that implementation, migration, rollout, or operational adoption is complete.
 
 Implementation MUST NOT silently diverge from an Accepted decision. When the decision changes a governing source, that source MUST be synchronized through its approved process before the changed baseline is represented as current. Rollout state SHOULD remain traceable separately from decision status.
+
+A coherent increment may carry its final approvals and synchronized documents with implementation in one PR. State the trigger for effectivity and require any approval that must precede effectivity. Prior approval remains mandatory wherever an effective rule requires it before implementation or use. A Draft contract may guide isolated development under AGENTS §27.1 and must pass its existing approval lifecycle before governed integration.
 
 ## 20. Supersession
 
@@ -565,7 +569,7 @@ The ID column uses the applicable `ADR-XXXX` or `DEC-XXXX` identifier defined in
 | DEC-0015 | Stock Reservation Duration Policy | Product Decision | Proposed | Product | 2026-10-13 | — | [DEC-0015-stock-reservation-duration-policy.md](../../specifications/decisions/DEC-0015-stock-reservation-duration-policy.md) |
 | DEC-0016 | Returns, Exchanges, and Refund Policy | Product Decision | Proposed | Product | 2026-10-13 | — | [DEC-0016-returns-exchanges-refund-policy.md](../../specifications/decisions/DEC-0016-returns-exchanges-refund-policy.md) |
 | DEC-0017 | Voucher and Promotion Stacking Policy | Product Decision | Proposed | Product | 2026-10-13 | — | [DEC-0017-voucher-promotion-stacking-policy.md](../../specifications/decisions/DEC-0017-voucher-promotion-stacking-policy.md) |
-| DEC-0018 | Initial Catalogue Taxonomy Policy | Product Decision | Proposed | Product | 2026-10-13 | — | [DEC-0018-initial-catalogue-taxonomy-policy.md](../../specifications/decisions/DEC-0018-initial-catalogue-taxonomy-policy.md) |
+| DEC-0018 | Initial Catalogue Taxonomy Policy | Product Decision | Accepted | Product | 2026-12-08 | — | [DEC-0018-initial-catalogue-taxonomy-policy.md](../../specifications/decisions/DEC-0018-initial-catalogue-taxonomy-policy.md) |
 | DEC-0019 | Product Variant and Attribute Standards | Product Decision | Accepted | Product | 2026-10-29 | — | [DEC-0019-product-variant-attribute-standards.md](../../specifications/decisions/DEC-0019-product-variant-attribute-standards.md) |
 | DEC-0020 | CMS Content Approval and Scheduling Policy | Product Decision | Proposed | Product | 2026-10-13 | — | [DEC-0020-cms-content-approval-scheduling-policy.md](../../specifications/decisions/DEC-0020-cms-content-approval-scheduling-policy.md) |
 | DEC-0021 | Stock Availability Messaging Policy | Product Decision | Proposed | Product | 2026-10-13 | — | [DEC-0021-stock-availability-messaging-policy.md](../../specifications/decisions/DEC-0021-stock-availability-messaging-policy.md) |
@@ -594,6 +598,7 @@ The ID column uses the applicable `ADR-XXXX` or `DEC-XXXX` identifier defined in
 | DEC-0044 | Variant Base-Price Operational Authorization | Product Decision / Security Decision | Proposed | Product | 2026-11-04 | N/A | [DEC-0044-variant-base-price-operational-authorization.md](../../specifications/decisions/DEC-0044-variant-base-price-operational-authorization.md) |
 | DEC-0045 | Initial Stock Representation and Initialization Policy | Inventory Business / Technical Decision | Accepted | Inventory | 2026-11-04 | N/A | [DEC-0045-initial-stock-representation-initialization-policy.md](../../specifications/decisions/DEC-0045-initial-stock-representation-initialization-policy.md) |
 | DEC-0048 | Customer Login Email Canonicalization Profile | Product Decision / Security Decision / Data Decision | Proposed | Identity | 2026-11-26 | N/A | [DEC-0048-customer-login-email-canonicalization-profile.md](../../specifications/decisions/DEC-0048-customer-login-email-canonicalization-profile.md) |
+| DEC-0050 | Lean Controlled Development and Integration | Engineering Practice Decision | Accepted | Engineering | 2026-12-07 | — | [DEC-0050](../../specifications/decisions/DEC-0050-lean-controlled-development-and-integration.md) |
 
 The index contains only verified decision records that exist at their linked repository paths.
 
@@ -655,9 +660,9 @@ DEC-0016 0.1.0 remains a Proposed, Product-owned decision with `Authoritative: f
 
 DEC-0017 0.1.0 remains a Proposed, non-authoritative Product-owned decision. No Voucher and Promotion stacking alternative is selected; Pricing retains authoritative commercial calculation and applicability. `PRODUCT.md` §24 item 14 remains open. This indexing authorizes no policy selection or acceptance, Contract change or implementation.
 
-DEC-0018 0.1.0 remains a Proposed, non-authoritative Product-owned decision. Shallow, structured and flexible taxonomy alternatives remain unselected. Category retains taxonomy and classification authority; Product retains Product, Product Variant and Product-owned Attribute authority; Search and CMS remain consumers. `PRODUCT.md` §24 item 2 remains unresolved. No Category roots, hierarchy depth, naming, membership or launch assortment is selected, and this indexing authorizes no policy acceptance, Contract change or implementation.
+DEC-0018 1.0.0 is Accepted, Product-owned, and authoritative within the bounded controlled Category integration scope, with consolidated accountable disposition dated 2026-12-08. The bounded Option A taxonomy policy is confirmed: root-only initial taxonomy, one exposed navigation tier, stable Category identities, zero-or-one direct Category membership per Product, unclassified Products permitted, explicit navigation enablement and withdrawal, withdrawal preserves membership, and independent Product publication authority. Category-aware Search and storefront browsing are within controlled scope. The representative synthetic assortment is accepted as sufficient for qualification. Approved contracts: Internal Category Creation and Reference v0.1.3, Internal Product Classification and Category Navigation v0.1.2, Internal Product Reference for Category Classification v0.1.2, and Controlled Storefront Category Search v0.3.0 with associated OpenAPI companions. Architecture concurs with Category-owned persistence, immutable lifecycle evidence, owner-local transactions, exact contextual authorization, bounded Search composition and controlled runtime isolation. Product, Pricing, Inventory, Identity and Administration ownership boundaries are preserved. Human implementation review acknowledged by founder on 2026-12-08. Denial telemetry determined not applicable until operational activation per T15 and §27 scope. Operational activation, live credentials, production data, operational Staff authorization and production release remain excluded. This acceptance authorizes controlled integration; it does not authorize operational deployment.
 
-DEC-0019 1.0.0 is Accepted, Product-owned and authoritative within its decision scope, with Product-owner acceptance dated 2026-10-29. Option C — Hybrid Attribute Standards selects Apparel, Footwear and Accessories as initial Product-family contexts, with Product-owned Size and Colour as variant-defining concepts under explicit family-specific applicability. Apparel sizes are XS through XXXL; Footwear uses UK 3 through 13 with half sizes where applicable; Accessories support One Size and separately governed applicable configurations without universally requiring both Size and Colour. Canonical Colour normalization resolves Black, black and BLACK to BLACK (display label Black); unsupported values require explicit Product extension approval. Canonical applicable defining values establish Product-scoped Variant combination uniqueness; Fit and Material remain descriptive and cannot independently distinguish Variants. Stable Product and Variant identity, accepted membership and historical Order and other confirmed commercial meaning must survive versioned Attribute-standard evolution without silent reinterpretation. Category retains taxonomy/classification authority and Search remains a non-authoritative consumer; these Product families do not select Category taxonomy or Search policy. DEC-0018 remains Proposed. This change synchronizes the Decision Index only: `PRODUCT.md` synchronization remains outstanding and no completed canonical Product update, SKU format, database schema, API Contract, implementation or release readiness is claimed.
+DEC-0019 1.0.0 is Accepted, Product-owned and authoritative within its decision scope, with Product-owner acceptance dated 2026-10-29. Option C — Hybrid Attribute Standards selects Apparel, Footwear and Accessories as initial Product-family contexts, with Product-owned Size and Colour as variant-defining concepts under explicit family-specific applicability. Apparel sizes are XS through XXXL; Footwear uses UK 3 through 13 with half sizes where applicable; Accessories support One Size and separately governed applicable configurations without universally requiring both Size and Colour. Canonical Colour normalization resolves Black, black and BLACK to BLACK (display label Black); unsupported values require explicit Product extension approval. Canonical applicable defining values establish Product-scoped Variant combination uniqueness; Fit and Material remain descriptive and cannot independently distinguish Variants. Stable Product and Variant identity, accepted membership and historical Order and other confirmed commercial meaning must survive versioned Attribute-standard evolution without silent reinterpretation. Category retains taxonomy/classification authority and Search remains a non-authoritative consumer; these Product families do not select Category taxonomy or Search policy. DEC-0018 is now Accepted for controlled integration. This change synchronizes the Decision Index only: `PRODUCT.md` synchronization remains outstanding and no completed canonical Product update, SKU format, database schema, API Contract, implementation or release readiness is claimed.
 
 DEC-0020 0.1.0 remains a Proposed, non-authoritative Product-owned decision. Single-stage, risk-tiered and multi-stage CMS content-approval alternatives remain unselected. CMS retains editorial and policy presentation authority without owning source-Domain facts or underlying business policy; approval-readiness evidence is not final approval or publication authorization, and scheduling is intent rather than confirmed publication. DEC-0012 remains Proposed and `PRODUCT.md` §24 item 22 remains unresolved. No approver, Role, Permission, chain depth, publication guarantee or scheduler is selected; this indexing authorizes no policy acceptance, Contract change or implementation.
 
@@ -827,6 +832,15 @@ The exception MUST be explicit, time-bound, auditable, and reviewed before expir
 
 | Version | Date | Status | Summary |
 | --- | --- | --- | --- |
+| 1.0.135 | 2026-12-08 | Approved | Accepted DEC-0018 v1.0.0 for controlled Category integration. Approved Category contracts. Synchronized Decision Index. |
+| 1.0.134 | 2026-12-07 | Approved | Recorded DEC-0050 acceptance, synchronized scoped effectivity and indexed DEC-0018 v0.2.6. |
+| 1.0.133 | 2026-12-07 | Approved | Linked the pending DEC-0050 architecture review and exact CATEGORY-D implementation-entry condition. |
+| 1.0.132 | 2026-12-07 | Approved | Recorded the founder’s bounded CATEGORY-D authorization in DEC-0018 v0.2.5 and indexed the Proposed repository governance amendment DEC-0050. |
+| 1.0.131 | 2026-12-07 | Approved | Indexed DEC-0018 0.2.4 Proposed, the restored CATEGORY-C qualification and the pending CATEGORY-D withdrawal amendment. |
+| 1.0.130 | 2026-12-06 | Approved | Indexed DEC-0018 0.2.3 Proposed and Draft contract 0.1.3 after founder confirmation of bounded Option A Product direction. Retained adoption and human review gates. |
+| 1.0.129 | 2026-12-06 | Approved | Synchronized DEC-0018 0.2.2 Proposed and Draft contract 0.1.2 with controlled Category adoption preparation and security assurance. |
+| 1.0.128 | 2026-12-06 | Approved | Synchronized DEC-0018 0.2.1 Proposed and its Draft 0.1.1 contract with CATEGORY-C technical qualification. Controlled adoption remains pending. |
+| 1.0.127 | 2026-12-05 | Approved | Indexed DEC-0018 0.2.0 Proposed and its Draft Category creation and reference contract without adopting taxonomy policy or granting implementation authority. |
 | 1.0.126 | 2026-12-05 | Approved | Indexed the DEC-0001 prospective Gradle 8.14.8 admission target, current develop evidence and required Wrapper consistency check. Effectiveness remains conditional on accountable review, required CI and authorized integration. |
 | 1.0.125 | 2026-12-03 | Approved | Recorded the Gradle 8.14.7 baseline restoration path and deferred prospective 8.14.8 admission outside PRODUCT-05 integration. Preserved earlier evidence and applicable reviews. |
 | 1.0.124 | 2026-12-03 | Approved | Indexed the prospective DEC-0001 Gradle 8.14.8 conditional Engineering and Security disposition and verified candidate evidence. Effectiveness remains subject to applicable review and authorized integration. |

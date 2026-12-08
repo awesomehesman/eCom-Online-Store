@@ -1,10 +1,10 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
-import { Subject } from 'rxjs';
+import { of, Subject } from 'rxjs';
 
 import { routes } from '../../../app.routes';
 import {
-  ProductSearchClient, ProductSearchRequest, SearchObservation,
+  CategoryNavigation, ProductSearchClient, ProductSearchRequest, SearchObservation,
 } from '../../../data-access/search/product-search-client';
 import { StorefrontSearchComponent } from './storefront-search.component';
 
@@ -12,12 +12,19 @@ describe('Storefront keyword Search', () => {
   let fixture: ComponentFixture<StorefrontSearchComponent>;
   let host: HTMLElement;
   let requests: { request: ProductSearchRequest; response: Subject<SearchObservation> }[];
+  let navigation: Subject<CategoryNavigation>[];
 
   beforeEach(() => {
     requests = [];
+    navigation = [];
     TestBed.configureTestingModule({
       imports: [StorefrontSearchComponent],
       providers: [provideRouter([]), { provide: ProductSearchClient, useValue: {
+        categories: () => {
+          const response = new Subject<CategoryNavigation>();
+          navigation.push(response);
+          return response;
+        },
         search: (request: ProductSearchRequest) => {
           const response = new Subject<SearchObservation>();
           requests.push({ request, response });
@@ -76,6 +83,104 @@ describe('Storefront keyword Search', () => {
     fixture.detectChanges();
   }
 
+  const coats = { categoryId: '00000000-0000-4000-8000-000000000001', label: 'Coats' };
+  const linen = { categoryId: '00000000-0000-4000-8000-000000000002', label: 'Linen' };
+
+  function options(): void {
+    navigation.at(-1)!.next({ kind: 'available', items: [coats, linen] });
+    fixture.detectChanges();
+  }
+
+  function setPrice(field: string, value: string): void {
+    const input = host.querySelector<HTMLInputElement>('#product-search-' + field)!;
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+  }
+
+  it('shows category labels, keeps selection draft, and freezes the Category across continuation', () => {
+    expect(host.querySelector('#category-feedback')?.textContent).toContain('Loading categories');
+    options();
+    const control = host.querySelector<HTMLSelectElement>('select#product-search-category-id')!;
+    expect(control.labels?.item(0)?.textContent).toBe('Category');
+    expect(Array.from(control.options, option => option.textContent?.trim())).toEqual(['All categories', 'Coats', 'Linen']);
+    select('category-id', coats.categoryId);
+    expect(requests).toHaveSize(0);
+    submit();
+    expect(requests[0].request).toEqual({ categoryId: coats.categoryId, pageSize: 20, cursor: null });
+    reply(0, page('0001', 'next'));
+    expect(host.textContent).toContain('Remove category: Coats');
+    select('category-id', linen.categoryId);
+    click('Show next products');
+    expect(requests[1].request.categoryId).toBe(coats.categoryId);
+    expect(requests[1].request.cursor).toBe('next');
+    submit();
+    expect(requests[2].request.categoryId).toBe(linen.categoryId);
+    expect(requests[2].request.cursor).toBeNull();
+    expect(host.textContent).toContain('Remove category: Linen');
+  });
+
+  it('combines category with all criteria, removes only category and resets the entire form', () => {
+    options();
+    enter('coat');
+    select('family', 'Apparel');
+    select('size', 'Apparel:M');
+    select('colour', 'BLACK');
+    select('sort', 'name-asc');
+    setPrice('min-price', '25');
+    setPrice('max-price', '80');
+    select('category-id', coats.categoryId);
+    submit();
+    const rest: ProductSearchRequest = { query: 'coat', size: 'Apparel:M', colour: 'BLACK', sort: 'name-asc',
+      minPrice: '25', maxPrice: '80', pageSize: 20, cursor: null };
+    expect(requests[0].request).toEqual({ ...rest, categoryId: coats.categoryId });
+    reply(0, page('0001', 'next'));
+    expect(host.querySelector('ul a')?.getAttribute('href')).toBe('/products/0001');
+    remove('Remove category: Coats');
+    expect(requests[1].request).toEqual(rest);
+    click('Reset All');
+    expect(values('category-id')).toEqual(['', coats.categoryId, linen.categoryId]);
+    expect(host.querySelector<HTMLSelectElement>('#product-search-category-id')!.value).toBe('');
+    expect(host.querySelector<HTMLInputElement>('#product-search-min-price')!.value).toBe('');
+    expect(host.querySelector<HTMLSelectElement>('#product-search-sort')!.value).toBe('product-id-asc');
+    expect(requests).toHaveSize(2);
+  });
+
+  it('distinguishes navigation failure and empty, and ignores a superseded navigation stream', () => {
+    navigation[0].next({ kind: 'unavailable' });
+    fixture.detectChanges();
+    expect(host.querySelector('#category-feedback')?.textContent).toContain('temporarily unavailable');
+    click('Try categories again');
+    expect(host.querySelector('#category-feedback')?.textContent).toContain('Loading categories');
+    navigation[1].next({ kind: 'empty' });
+    fixture.detectChanges();
+    expect(host.querySelector('#category-feedback')?.textContent).toContain('No categories are available');
+    navigation[0].next({ kind: 'available', items: [coats] });
+    fixture.detectChanges();
+    expect(values('category-id')).toEqual(['']);
+    expect(requests).toHaveSize(0);
+  });
+
+  it('holds the withdrawn applied category and keyword through failure and retry', () => {
+    options();
+    enter('coat');
+    select('category-id', coats.categoryId);
+    submit();
+    reply(0, page('0001', 'next'));
+    click('Show next products');
+    reply(1, { kind: 'invalid' });
+    navigation[1].next({ kind: 'available', items: [linen] });
+    fixture.detectChanges();
+    expect(host.textContent).toContain('Remove category: Coats');
+    expect(host.querySelector('ul a')).toBeNull();
+    expect(host.querySelector('#search-feedback')?.textContent).toContain('selected category is unavailable');
+    expect(requests).toHaveSize(2);
+    click('Try Search again');
+    expect(requests[2].request).toEqual({ query: 'coat', categoryId: coats.categoryId, pageSize: 20, cursor: null });
+    remove('Remove category: Coats');
+    expect(requests[3].request).toEqual({ query: 'coat', pageSize: 20, cursor: null });
+  });
+
   it('offers the complete family-scoped Size vocabulary without sending draft changes', () => {
     const size = host.querySelector<HTMLSelectElement>('#product-search-size')!;
     expect(size.disabled).toBeTrue();
@@ -96,10 +201,10 @@ describe('Storefront keyword Search', () => {
     expect(requests[0].request).toEqual({ size: 'Accessories:ONE_SIZE', pageSize: 20, cursor: null });
     expect(document.activeElement?.id).toBe('search-results-heading');
     reply(0, { kind: 'page', page: { items: [], nextCursor: null } });
-    expect(host.querySelector('[role=status]')!.textContent).toContain('No products match the applied filters');
+    expect(host.querySelector('section[aria-labelledby=search-results-heading] [role=status]')!.textContent).toContain('No products match the applied filters');
     remove('Remove size: Accessories One size');
     expect(requests.length).toBe(1);
-    expect(host.querySelector('[role=status]')!.textContent?.trim()).toBe('');
+    expect(host.querySelector('section[aria-labelledby=search-results-heading] [role=status]')!.textContent?.trim()).toBe('');
     expect(document.activeElement?.id).toBe('product-search-query');
     select('colour', 'BLACK');
     click('Apply Filters');
@@ -128,7 +233,7 @@ describe('Storefront keyword Search', () => {
     expect(requests.length).toBe(1);
     click('Show next products');
     expect(requests[1].request).toEqual({ ...applied, cursor: 'page_two' });
-    expect(host.querySelector('[role=status]')!.textContent).toContain('Loading next products');
+    expect(host.querySelector('section[aria-labelledby=search-results-heading] [role=status]')!.textContent).toContain('Loading next products');
     reply(1, { kind: 'unavailable' });
     click('Try Search again');
     expect(requests[2].request).toEqual({ ...applied, cursor: 'page_two' });
@@ -186,7 +291,7 @@ describe('Storefront keyword Search', () => {
     expect(requests.length).toBe(0);
     submit();
     expect(requests[0].request).toEqual({ query: 'linen', pageSize: 20, cursor: null });
-    expect(host.querySelector('[role=status]')!.textContent).toContain('Loading');
+    expect(host.querySelector('section[aria-labelledby=search-results-heading] [role=status]')!.textContent).toContain('Loading');
   });
 
   it('suppresses obsolete responses on replacement, clear, and destruction', () => {
@@ -196,7 +301,7 @@ describe('Storefront keyword Search', () => {
     submit();
     expect(requests[0].response.observed).toBeFalse();
     reply(0, page('old'));
-    expect(host.querySelector('[role=status]')!.textContent).toContain('Loading');
+    expect(host.querySelector('section[aria-labelledby=search-results-heading] [role=status]')!.textContent).toContain('Loading');
     reply(1, page('new'));
     expect(host.querySelector('ul a')!.getAttribute('href')).toBe('/products/new');
     enter('another term');
@@ -245,14 +350,14 @@ describe('Storefront keyword Search', () => {
     expect(host.querySelector('ul a')!.getAttribute('href')).toBe('/products/linen');
     submit();
     reply(1, { kind: 'page', page: { items: [], nextCursor: null } });
-    expect(host.querySelector('[role=status]')!.textContent).toContain('No products match');
+    expect(host.querySelector('section[aria-labelledby=search-results-heading] [role=status]')!.textContent).toContain('No products match');
     for (const [kind, message] of [
       ['invalid', '80 characters'], ['throttled', 'Search is busy'],
       ['unavailable', 'temporarily unavailable'], ['error', 'could not be completed'],
     ] as const) {
       submit();
       reply(requests.length - 1, { kind });
-      expect(host.querySelector('[role=status]')!.textContent).toBe('');
+      expect(host.querySelector('section[aria-labelledby=search-results-heading] [role=status]')!.textContent).toBe('');
       expect(host.querySelector('#search-feedback')!.textContent).toContain(message);
     }
   });
@@ -273,6 +378,7 @@ describe('Storefront Price Filtering', () => {
     TestBed.configureTestingModule({
       imports: [StorefrontSearchComponent],
       providers: [provideRouter([]), { provide: ProductSearchClient, useValue: {
+        categories: () => of({ kind: 'empty' }),
         search: (request: ProductSearchRequest) => {
           const response = new Subject<SearchObservation>();
           requests.push({ request, response });
@@ -565,7 +671,7 @@ describe('Storefront Price Filtering', () => {
     submit();
     expect(requests[0].request).toEqual({ minPrice: '10', maxPrice: '50', pageSize: 20, cursor: null });
     reply(0, page('P1'));
-    expect(host.querySelector('[role=status]')!.textContent).toContain('1 product');
+    expect(host.querySelector('section[aria-labelledby=search-results-heading] [role=status]')!.textContent).toContain('1 product');
   });
 
   // F31: Clear resets price fields
@@ -608,6 +714,7 @@ describe('FE-V04: Applied filter removal with canonical comparison', () => {
     TestBed.configureTestingModule({
       imports: [StorefrontSearchComponent],
       providers: [provideRouter([]), { provide: ProductSearchClient, useValue: {
+        categories: () => of({ kind: 'empty' }),
         search: (request: ProductSearchRequest) => {
           const response = new Subject<SearchObservation>();
           requests.push({ request, response });
@@ -732,6 +839,7 @@ describe('FE-V05: Validation and accessibility', () => {
     TestBed.configureTestingModule({
       imports: [StorefrontSearchComponent],
       providers: [provideRouter([]), { provide: ProductSearchClient, useValue: {
+        categories: () => of({ kind: 'empty' }),
         search: (request: ProductSearchRequest) => {
           const response = new Subject<SearchObservation>();
           requests.push({ request, response });
@@ -859,6 +967,7 @@ describe('FINAL-02: Invalid price actual focus management', () => {
     TestBed.configureTestingModule({
       imports: [StorefrontSearchComponent],
       providers: [provideRouter([]), { provide: ProductSearchClient, useValue: {
+        categories: () => of({ kind: 'empty' }),
         search: (request: ProductSearchRequest) => {
           const response = new Subject<SearchObservation>();
           requests.push({ request, response });

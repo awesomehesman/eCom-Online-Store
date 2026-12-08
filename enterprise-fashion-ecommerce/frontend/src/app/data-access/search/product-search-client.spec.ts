@@ -2,7 +2,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import {
-  ProductSearchClient, SearchObservation, productSearchSizes,
+  CategoryNavigation, ProductSearchClient, SearchObservation, productSearchSizes,
   validatePriceInput, canonicalizePriceInput, compareDecimalStrings, validatePriceBounds,
 } from './product-search-client';
 
@@ -31,6 +31,56 @@ describe('ProductSearchClient', () => {
     http.expectOne(req => req.url === path).flush(body, { status, statusText: 'Fixture', headers: responseHeaders });
     return result;
   }
+
+  const category = { categoryId: '00000000-0000-4000-8000-000000000009', label: 'Coats' };
+  const categoryHeaders = { ...headers, 'Referrer-Policy': 'no-referrer' };
+
+  function readCategories(body: string, status = 200, responseHeaders = categoryHeaders): CategoryNavigation | undefined {
+    let result: CategoryNavigation | undefined;
+    client.categories().subscribe(value => result = value);
+    const pending = http.expectOne('/api/v1/search/categories');
+    expect(pending.request.method).toBe('GET');
+    expect(pending.request.credentials).toBe('omit');
+    expect(pending.request.cache).toBe('no-store');
+    pending.flush(body, {status, statusText: 'Fixture', headers: responseHeaders});
+    return result;
+  }
+
+  it('requires a complete, bounded navigation response and distinguishes empty and unavailable', () => {
+    expect(readCategories(JSON.stringify({items: [category], coverage: 'COMPLETE'})))
+      .toEqual({kind: 'available', items: [category]});
+    expect(readCategories('{"items":[],"coverage":"COMPLETE"}')).toEqual({kind: 'empty'});
+    expect(readCategories(JSON.stringify({type: 'about:blank', title: 'Service Unavailable', status: 503,
+      code: 'CATEGORY_NAVIGATION_UNAVAILABLE', correlationId: 'synthetic-id'}), 503,
+      {...categoryHeaders, 'Content-Type': 'application/problem+json'})).toEqual({kind: 'unavailable'});
+  });
+
+  it('rejects malformed, duplicate, oversized and contradictory Category evidence as a whole', () => {
+    const malformed: string[] = [
+      JSON.stringify({items: [category, category], coverage: 'COMPLETE'}),
+      JSON.stringify({items: [{...category, categoryId: ''}], coverage: 'COMPLETE'}),
+      JSON.stringify({items: [{...category, categoryId: category.categoryId + '\n'}], coverage: 'COMPLETE'}),
+      JSON.stringify({items: [{...category, categoryId: category.categoryId.replace('4000', '1000')}], coverage: 'COMPLETE'}),
+      JSON.stringify({items: [{categoryId: category.categoryId}], coverage: 'COMPLETE'}),
+      JSON.stringify({items: [{...category, label: '  '}], coverage: 'COMPLETE'}),
+      JSON.stringify({items: [{...category, revision: 1}], coverage: 'COMPLETE'}),
+      JSON.stringify({items: Array.from({length: 101}, () => category), coverage: 'COMPLETE'}),
+      '{"items":[],"coverage":"PARTIAL"}',
+      '{"items":[],"items":[],"coverage":"COMPLETE"}',
+    ];
+    for (const body of malformed) expect(readCategories(body)).toEqual({kind: 'malformed'});
+  });
+
+  it('serializes the exact Category identifier alongside combined criteria and a frozen cursor', () => {
+    client.search({categoryId: category.categoryId, query: 'coat', size: 'Apparel:M', colour: 'BLACK',
+      minPrice: '25', maxPrice: '80', sort: 'name-asc', pageSize: 1, cursor: 'kept'}).subscribe();
+    const pending = http.expectOne(req => req.url === path);
+    expect(pending.request.params.getAll('categoryId')).toEqual([category.categoryId]);
+    expect(pending.request.params.get('cursor')).toBe('kept');
+    expect(pending.request.params.get('currency')).toBe('ZAR');
+    expect(pending.request.urlWithParams).not.toContain(category.label);
+    pending.flush(JSON.stringify(page), {headers});
+  });
 
   it('uses the exact GET boundary, encodes literal criteria and omits credentials and referrers', () => {
     let result: SearchObservation | undefined;

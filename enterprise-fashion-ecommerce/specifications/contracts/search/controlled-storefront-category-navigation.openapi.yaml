@@ -1,0 +1,84 @@
+openapi: 3.1.0
+info:
+  title: Controlled Storefront Category Navigation for Search
+  version: 0.3.0
+  x-status: Approved
+  x-authoritative: false
+  x-owner: Category
+paths:
+  /api/v1/search/categories:
+    get:
+      operationId: observeStorefrontSearchCategories
+      summary: List enabled root Categories in the isolated Search composition
+      description: Accepts no query parameters. Unavailable or incomplete evidence yields no partial results.
+      security: []
+      responses:
+        '200':
+          description: Complete ordered root snapshot. An empty set is valid.
+          headers: &safeHeaders
+            Cache-Control:
+              required: true
+              schema: { const: no-store }
+            Referrer-Policy:
+              required: true
+              schema: { const: no-referrer }
+            X-Correlation-ID:
+              required: true
+              schema: { type: string, format: uuid }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, coverage]
+                properties:
+                  coverage: { const: COMPLETE }
+                  items:
+                    type: array
+                    maxItems: 100
+                    description: Unique Category identifiers in Category-owned order.
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [categoryId, label]
+                      properties:
+                        categoryId:
+                          type: string
+                          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+                        label: { type: string, minLength: 1, maxLength: 80 }
+        '400':
+          description: Invalid navigation request.
+          headers: *safeHeaders
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      title: { const: Bad Request }
+                      status: { const: 400 }
+                      code: { const: INVALID_CATEGORY_NAVIGATION_REQUEST }
+        '503':
+          description: Complete authorized Category evidence unavailable.
+          headers: *safeHeaders
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      title: { const: Service Unavailable }
+                      status: { const: 503 }
+                      code: { const: CATEGORY_NAVIGATION_UNAVAILABLE }
+components:
+  schemas:
+    Problem:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, code, correlationId]
+      properties:
+        type: { const: 'about:blank' }
+        title: { type: string }
+        status: { type: integer }
+        code: { type: string }
+        correlationId: { type: string, format: uuid }

@@ -1,6 +1,6 @@
 import { ApplicationConfig } from '@angular/core';
-import { provideHttpClient } from '@angular/common/http';
 import { provideRouter } from '@angular/router';
+import { searchProviders, storefrontHttp } from './storefront/search-composition';
 import { routes } from './app.routes';
 
-export const appConfig: ApplicationConfig = { providers: [provideHttpClient(), provideRouter(routes)] };
+export const appConfig: ApplicationConfig = { providers: [storefrontHttp, ...searchProviders, provideRouter(routes)] };

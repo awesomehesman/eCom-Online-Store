@@ -1,7 +1,7 @@
 // Explicit loopback-only runner for the isolated test-runtime storefront.
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { request as upstream } from 'node:http';
 import { createServer } from 'node:https';
@@ -87,18 +87,19 @@ try {
       const cart = path === '/api/v1/checkout' || path === '/api/v1/purchase' || /^\/api\/v1\/cart(?:\/(?:bootstrap|operations|reconcile))?$/.test(path);
       if (req.method !== 'GET' && !(cart && req.method === 'POST')) { res.writeHead(405).end(); return; }
       const searchCall = search && path === '/api/v1/search/products';
-      if (cart || searchCall || path === '/api/v1/products' || path.startsWith('/api/v1/products/')) {
+      const navigationCall = search && path === '/api/v1/search/categories';
+      if (cart || searchCall || navigationCall || path === '/api/v1/products' || path.startsWith('/api/v1/products/')) {
         if (req.method === 'POST' && !/^[1-9]\d{0,3}$/.test(req.headers['content-length'] ?? '')) {
           res.writeHead(413).end(); return;
         }
-        if (searchCall) {
+        if (searchCall || navigationCall) {
           res.removeHeader('Cache-Control');
           if (req.headers.cookie || req.headers.authorization || req.headers.referer || req.headers['x-correlation-id']
               || req.headers['cache-control'] !== 'no-store') {
             res.writeHead(400).end();
             return;
           }
-          searchCalls++;
+          if (searchCall) searchCalls++;
         }
         if (!backendPort) { res.writeHead(503).end(); return; }
         const headers = { accept: req.headers.accept, 'x-correlation-id': req.headers['x-correlation-id'] };
@@ -112,6 +113,17 @@ try {
           .searchParams.get('q')?.startsWith('obsolete-');
         const trial = hold ? searchCalls : null;
         const call = upstream({ hostname: '127.0.0.1', port: backendPort, path: req.url, method: req.method, headers }, result => {
+          if (price && navigationCall && existsSync(join(state, 'category-hold'))) {
+            // Delay only delivery of the genuine backend response for the loading-state check.
+            void (async () => {
+              const chunks = [];
+              for await (const chunk of result) chunks.push(chunk);
+              const deadline = performance.now() + 10000;
+              while (existsSync(join(state, 'category-hold')) && performance.now() < deadline) await delay(20);
+              res.writeHead(result.statusCode, result.headers).end(Buffer.concat(chunks));
+            })().catch(() => res.destroy());
+            return;
+          }
           if (!hold) {
             res.writeHead(result.statusCode, result.headers);
             result.pipe(res);
